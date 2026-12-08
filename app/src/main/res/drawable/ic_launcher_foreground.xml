@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Escudo con marca de verificación, icono de AntiV -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#7BE3AE"
+        android:pathData="M54,22 L30,32 L30,54 C30,72 40,84 54,90 C68,84 78,72 78,54 L78,32 Z" />
+    <path
+        android:strokeColor="#0B3B2E"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M44,56 L52,64 L66,46" />
+</vector>

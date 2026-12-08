@@ -1,0 +1,22 @@
+# Android / Gradle
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+*/build/
+/captures
+.externalNativeBuild
+.cxx
+
+# Firma de release: NUNCA subir la clave
+*.jks
+*.keystore
+/release-signing.properties
+
+# APKs generados
+/app/release/
+*.apk
+*.aab
+.kotlin/

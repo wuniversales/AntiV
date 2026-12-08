@@ -1,0 +1,240 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- v1.4.1: solo se usa si el usuario la concede (adb/root/Shizuku) para ajustar el DNS privado -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- La protección de URL corre como servicio FGS de uso especial (VPN DNS) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Acceso a archivos: sin MANAGE_EXTERNAL_STORAGE el toggle "Permitir
+         gestionar todos los archivos" de Android no se puede activar y ningún
+         análisis de almacenamiento puede leer archivos. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <!-- Acción "Desinstalar" desde las detecciones -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!--
+      QUERY_ALL_PACKAGES: AntiV es un antivirus y necesita enumerar/analizar
+      todas las apps instaladas. Google Play exige justificar este permiso
+      (categoría de seguridad/dispositivo); si publicas fuera de esa política,
+      sustitúyelo por <queries> con los paquetes concretos.
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <!-- Escaneo avanzado vía Shizuku (ADB inalámbrico) -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <!-- Compatibilidad: teléfonos, tablets y Android TV -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
+
+    <application
+        android:name=".AntiVApp"
+        android:allowBackup="false"
+        android:largeHeap="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AntiV">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Lanzador adicional para Android TV -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          FIX v1.1.16: "Compartir con AntiV" — analiza el/los archivos que
+          el usuario comparte desde cualquier app y muestra el resultado
+        -->
+        <activity
+            android:name=".ShareScanActivity"
+            android:exported="true"
+            android:label="@string/share_title">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- v1.4.0: "Escanear con AntiV" para enlaces (compartir texto o selección) -->
+        <activity
+            android:name=".UrlShareActivity"
+            android:exported="true"
+            android:label="@string/url_share_title"
+            android:taskAffinity=""
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          Protección en tiempo real: cada app instalada o actualizada se analiza
+          en cuanto el sistema emite el broadcast (exento de las restricciones de
+          broadcasts implícitos de Android 8+). No respeta el ajuste
+          "escanear solo con el dispositivo cargando": ese ajuste solo afecta al
+          escaneo programado.
+        -->
+        <!--
+          v1.2.7: acciones de la notificación de detecciones (eliminar
+          archivos, desinstalar apps, lista blanca). Intents EXPLÍCITOS del
+          propio paquete, sin exportar.
+        -->
+        <receiver
+            android:name=".notifications.DetectionActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".work.RealtimeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED" />
+                <action android:name="android.intent.action.PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.PACKAGE_FULLY_REMOVED" />
+                <data android:scheme="package" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          FIX v1.2.0: cortafuegos por app (de1984). Backend VPN: túnel
+          selectivo que solo acepta el tráfico de las apps bloqueadas y lo
+          descarta. Backend iptables: root/Shizuku/Dhizuku.
+        -->
+        <service
+            android:name=".service.FirewallVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="firewall_vpn" />
+        </service>
+
+        <!-- v1.4.1: túnel VPN compartido (Protección de URLs + Cortafuegos a la vez) -->
+        <service
+            android:name=".service.SharedVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="shared_vpn" />
+        </service>
+
+        <!-- Reagenda escaneos programados y actualizaciones tras reiniciar -->
+        <receiver
+            android:name=".work.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- "Escanear al cargar el dispositivo": al enchufar el cargador lanza
+             un análisis de las apps instaladas -->
+        <receiver
+            android:name=".work.ChargingReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Los workers largos (escaneo completo, descarga de bases) corren como
+             servicio en primer plano de tipo dataSync en Android 14+ -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
+        <!-- Escaneo manual en primer plano: mantiene el escaneo vivo aunque se
+             cierre la app; se detiene solo al terminar (ScanSession) -->
+        <service
+            android:name=".service.ScanForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- v1.4.2: notificación persistente de estado (opción en Ajustes > Apariencia) -->
+        <service
+            android:name=".service.StatusService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="notificación persistente de estado de la protección" />
+        </service>
+
+        <!-- Protección activa de URL: VPN local que filtra el DNS del
+             dispositivo contra las listas (oisd + personalizadas). Requiere
+             el consentimiento del usuario (VpnService.prepare) una sola vez. -->
+        <service
+            android:name=".service.UrlFilterVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="filtro DNS de URLs inseguras (VPN local)" />
+        </service>
+
+        <!-- FIX v1.1.13: acción "Detener" de la notificación de descarga -->
+        <receiver
+            android:name=".work.UpdateCancelReceiver"
+            android:exported="false" />
+
+        <!-- v1.4.2: republica la notificación persistente si el usuario la desliza -->
+        <receiver
+            android:name=".service.StatusRepostReceiver"
+            android:exported="false" />
+
+        <!-- Shizuku: sin este provider el binder no llega a la app y el
+             escaneo por Shizuku nunca está disponible (docs de Shizuku-API) -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:initOrder="101"
+            tools:replace="android:authorities" />
+    </application>
+</manifest>
