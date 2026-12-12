@@ -927,6 +927,34 @@ keyPassword=...
 
 Si el archivo no existe, `assembleRelease` genera un APK sin firmar (hay que firmarlo luego con `apksigner`).
 
+### Compilación automática (GitHub Actions)
+
+El repositorio compila el APK solo al subir código a `main`, y también a mano
+desde la pestaña **Actions** (workflow «Compilar APK», archivo
+`.github/workflows/build-apk.yml`). Usa JDK 17 y el Gradle del proyecto, y
+deja el APK como artefacto descargable de la ejecución.
+
+La clave de firma **no** está en el repositorio. Sin secretos, el workflow
+compila igual y el APK sale **sin firmar** (`app-release-unsigned.apk`), con
+un aviso en el resumen de la ejecución.
+
+Para que el APK salga firmado, crea estos cuatro secretos en
+*Settings → Secrets and variables → Actions → New repository secret*:
+
+| Secreto | Qué se pega |
+| --- | --- |
+| `KEYSTORE_BASE64` | El keystore en base64: `base64 -w0 tu-keystore.jks` |
+| `KEYSTORE_PASSWORD` | La contraseña del keystore |
+| `KEY_ALIAS` | El alias de la clave dentro del keystore |
+| `KEY_PASSWORD` | La contraseña de esa clave |
+
+Con los cuatro, el workflow reconstruye `release-signing.properties` en el
+runner y firma con tu clave. Si falta alguno, compila sin firmar. El keystore
+se borra del runner al terminar la ejecución.
+
+Un APK sin firmar no se instala encima de una versión firmada: para
+actualizar la app hay que firmarlo con la misma clave de siempre.
+
 ### Motor nativo libclamav (opcional, experimental)
 
 ```bash
