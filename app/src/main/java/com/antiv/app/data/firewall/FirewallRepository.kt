@@ -10,6 +10,7 @@ import com.antiv.app.engine.PrivilegedRunner
 import com.antiv.app.engine.RootRunner
 import com.antiv.app.engine.ShizukuRunner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -159,6 +160,14 @@ class FirewallRepository(
 
         /** Cadena iptables dedicada (no se toca ninguna regla ajena). */
         const val IPTABLES_CHAIN = "ANTIV_FW"
+
+        /** v1.3.44: interfaces habituales de compartición (punto de acceso Wi-Fi,
+         *  USB y Bluetooth). Se usan siempre, exista o no la interfaz, para que
+         *  las reglas valgan aunque el punto de acceso se encienda después. */
+        val TETHER_IFACES = listOf(
+            "rndis0", "usb0", "wlan1", "ap0", "swlan0", "softap0",
+            "bt-pan", "p2p0", "wlan2", "eth1"
+        )
 
         /** v1.3.9: cadena iptables para el bloqueo de ENTRANTES por app (INPUT). */
         const val IPTABLES_CHAIN_IN = "ANTIV_FW_IN"
@@ -334,6 +343,31 @@ class FirewallRepository(
     val rulesFlow: StateFlow<Map<Int, AppRule>> = _rulesFlow
 
     private val rulesMutex = Mutex()
+
+    /** v1.3.45: error REAL al poner el salto desde OUTPUT. Si no hay salto,
+     *  las reglas existen pero no se aplican a nada. */
+    @Volatile var jumpError: String? = null
+        private set
+
+    fun setJumpError(message: String?) {
+        jumpError = message
+    }
+
+    /** v1.3.46: error REAL al montar la cadena IPv4 por tandas. */
+    @Volatile var applyError: String? = null
+        private set
+
+    fun setApplyError(message: String?) {
+        applyError = message
+    }
+
+    /** v1.3.45: error REAL al montar la cadena IPv6 (si el equipo no la acepta). */
+    @Volatile var v6Error: String? = null
+        private set
+
+    fun setV6Error(message: String?) {
+        v6Error = message
+    }
 
     fun setLastError(message: String?) {
         _state.value = _state.value.copy(lastError = message)
@@ -515,6 +549,67 @@ class FirewallRepository(
             // El runner pierde el detalle (código de salida): mensaje genérico
             "la orden no se completó (¿permisos suficientes?)"
         }
+    } catch (e: Exception) {
+        e.message ?: "error desconocido"
+    }
+
+    /**
+     * v1.3.42: diagnostico REAL del bloqueo de red local. Devuelve texto plano
+     * con la red actual, las comprobaciones de cada regla y las cadenas que hay
+     * puestas, para que el usuario lo vea en Ajustes y pueda mandar una captura.
+     */
+    fun lanDiagnosticsBlocking(mode: String): String = try {
+        val cmd = listOf(
+            "echo '== Red actual =='",
+            "ip -o addr show 2>/dev/null | head -6",
+            "echo '== Salto desde OUTPUT =='",
+            "iptables -w -C OUTPUT -j ANTIV_FW >/dev/null 2>&1 && echo 'IPv4: si' || echo 'IPv4: no'",
+            "ip6tables -w -C OUTPUT -j ANTIV_FW >/dev/null 2>&1 && echo 'IPv6: si' || echo 'IPv6: no'",
+            "echo '== Cadena OUTPUT IPv4 =='",
+            "iptables -w -S OUTPUT 2>&1 | head -10",
+            "echo '== Cadena OUTPUT IPv6 =='",
+            "ip6tables -w -S OUTPUT 2>&1 | head -6",
+            "echo '== Bloqueo de red local =='",
+            "iptables -w -C ANTIV_FW -d 192.168.0.0/16 -j REJECT >/dev/null 2>&1 && echo 'IPv4 privadas: si' || echo 'IPv4 privadas: no'",
+            "ip6tables -w -C ANTIV_FW -d fe80::/10 -j REJECT >/dev/null 2>&1 && echo 'IPv6 link-local: si' || echo 'IPv6 link-local: no'",
+            "iptables -w -C ANTIV_FW -m owner --uid-owner 10000-2147483647 -d 255.255.255.255 -j DROP >/dev/null 2>&1 && echo 'Difusion: si' || echo 'Difusion: no'",
+            "iptables -w -C ANTIV_FW -m owner --uid-owner 10000-2147483647 -d 224.0.0.0/4 -j DROP >/dev/null 2>&1 && echo 'Multicast: si' || echo 'Multicast: no'",
+            "echo '== Recuento de la cadena =='",
+            "echo -n 'ACCEPT: '; iptables -w -S ANTIV_FW 2>/dev/null | grep -c ACCEPT",
+            "echo -n 'REJECT: '; iptables -w -S ANTIV_FW 2>/dev/null | grep -c REJECT",
+            "echo '== Cadena IPv4 (final) =='",
+            "iptables -w -S ANTIV_FW 2>&1 | tail -14",
+            "echo '== Cadena IPv6 =='",
+            "ip6tables -w -S ANTIV_FW 2>&1 | head -20"
+        ).joinToString("; ")
+        val real = (runnerFor(mode).runCommand(cmd) ?: "sin respuesta del metodo privilegiado").trim()
+        // v1.3.42: de donde sale el estado que pinta la interfaz, para poder
+        // compararlo con las reglas de verdad
+        val st = runBlocking { ServiceLocator.settingsRepository.settings.first() }
+        val lanApps = rulesSnapshot().values.filter { it.lan }
+        val head = StringBuilder()
+        head.appendLine("== Ajustes guardados ==")
+        head.appendLine("metodo=" + st.firewallMode + "  tecnica=" + st.firewallTechnique)
+        head.appendLine("bloqueo LAN (oculto)=" + st.firewallLan + "  selector por app=" + st.firewallLanPick)
+        head.appendLine("control servidor=" + st.firewallServerControl)
+        head.appendLine("apps marcadas con acceso local: " + lanApps.size)
+        lanApps.take(8).forEach { a ->
+            head.appendLine("  - " + a.label + " (uid " + a.uid + ")")
+        }
+        head.appendLine("error al poner el salto: " + (jumpError ?: "ninguno"))
+        head.appendLine("error en IPv6: " + (v6Error ?: "ninguno"))
+        head.appendLine("error montando la cadena: " + (applyError ?: "ninguno"))
+        val st2 = state.value
+        head.appendLine(
+            "servicio: " + (if (st2.running) "en marcha (" + st2.backend + " · " + st2.provider + ")" else "parado")
+        )
+        head.appendLine("== Lo que dice la interfaz ==")
+        head.appendLine(
+            if (lanApps.isEmpty()) "el chip de cada app sale BLOQUEADO"
+            else "el chip sale PERMITIDO en esas " + lanApps.size + " app(s)"
+        )
+        head.append(real)
+        head.toString()
     } catch (e: Exception) {
         e.message ?: "error desconocido"
     }

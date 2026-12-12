@@ -221,6 +221,16 @@
             android:name=".work.UpdateCancelReceiver"
             android:exported="false" />
 
+        <!-- v1.4.2: pausar y reanudar la descarga de bases desde la notificacion fija -->
+        <receiver
+            android:name=".work.UpdatePauseReceiver"
+            android:exported="false" />
+
+        <!-- v1.4.2: "Detener todo" cuando escaneo y actualizacion coinciden -->
+        <receiver
+            android:name=".work.StopAllReceiver"
+            android:exported="false" />
+
         <!-- v1.4.2: republica la notificación persistente si el usuario la desliza -->
         <receiver
             android:name=".service.StatusRepostReceiver"

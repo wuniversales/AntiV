@@ -38,11 +38,24 @@ class DnsFilterEngine(
         val repository = ServiceLocator.urlFilterRepository
         val domain = parseDomain(dnsQuery)
         repository.recordQuery()
+        // v1.4.3: la sonda de conectividad de Android NUNCA se filtra. Si esta
+        // consulta se bloquea o se tarda en contestar, Android marca la red
+        // como "sin internet" (el "!" en la barra) aunque todo lo demas vaya.
+        if (domain != null && isProbeDomain(domain)) {
+            return forwardToUpstream(dnsQuery) ?: buildDnsError(dnsQuery, RCODE_SERVFAIL)
+        }
         if (domain != null && repository.isBlocked(domain)) {
             repository.recordBlocked(domain)
             return buildDnsError(dnsQuery, RCODE_NXDOMAIN)
         }
         return forwardToUpstream(dnsQuery) ?: buildDnsError(dnsQuery, RCODE_SERVFAIL)
+    }
+
+    /** v1.4.3: dominios de la sonda de conectividad (Google y capas de fabricante). */
+    private fun isProbeDomain(domain: String): Boolean {
+        val d = domain.trimEnd('.').lowercase()
+        if (d in PROBE_DOMAINS) return true
+        return d.endsWith(".gstatic.com") && d.startsWith("connectivitycheck")
     }
 
     /** Extrae el dominio de la sección Question del mensaje DNS (RFC 1035). */
@@ -329,4 +342,26 @@ class DnsFilterEngine(
             "https://9.9.9.9:5053/dns-query"
         )
     }
+
+    /**
+     * v1.4.3: dominios de validacion de red. Android (y las capas de los
+     * fabricantes) comprueban la conexion resolviendo y pidiendo un 204 a uno
+     * de estos; si la consulta DNS se bloquea o tarda, la red queda marcada
+     * como sin internet aunque navegue.
+     */
+    private val PROBE_DOMAINS = setOf(
+        "connectivitycheck.gstatic.com",
+        "connectivitycheck.android.com",
+        "connectivitycheck.gstatic.cn",
+        "connectivitycheck.platform.hicloud.com",
+        "connect.rom.miui.com",
+        "wifi.vivo.com.cn",
+        "conn1.oppomobile.com",
+        "na.probe.oppomobile.com",
+        "captive.apple.com",
+        "www.google.com",
+        "dns.google",
+        "one.one.one.one"
+    )
+
 }

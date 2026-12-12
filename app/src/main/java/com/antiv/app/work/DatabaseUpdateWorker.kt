@@ -93,7 +93,7 @@ class DatabaseUpdateWorker(appContext: Context, params: WorkerParameters) :
             onSuccess = { signatures ->
                 // v1.4.2: avisa de que terminó la actualización MANUAL y el reintento de una manual fallida; la programada no
                 if (source == "manual" || source == "retry") {
-                    ServiceLocator.notifier.notifyUpdateSuccess(Formatters.compactCount(signatures.toLong()))
+                    ServiceLocator.notifier.updateFinished(Formatters.compactCount(signatures.toLong()))
                 }
                 UpdateSession.finish(null)
                 CrashReporter.log("update OK: ${ClamAvDbDownloader.lastSummary.ifBlank { "sin detalles" }}")
@@ -103,7 +103,13 @@ class DatabaseUpdateWorker(appContext: Context, params: WorkerParameters) :
                 Result.success(workDataOf(KEY_SIGNATURES to signatures.toLong()))
             },
             onFailure = { error ->
-                if (error is com.antiv.app.data.DownloadCancelledException || UpdateSession.isCancelled()) {
+                if (UpdateSession.isPauseRequested()) {
+                    // v1.4.2: pausa del usuario. El .part se conserva, así que al
+                    // reanudar se continúa con Range donde se quedó.
+                    UpdateSession.markPaused()
+                    CrashReporter.log("update en pausa por el usuario")
+                    Result.success()
+                } else if (error is com.antiv.app.data.DownloadCancelledException || UpdateSession.isCancelled()) {
                     // Cancelada por el usuario: sin reintentos ni aviso de error
                     ServiceLocator.notifier.notifyUpdateCancelled()
                     UpdateSession.finish(applicationContext.getString(R.string.update_cancelled))

@@ -47,6 +47,13 @@ class BootReceiver : BroadcastReceiver() {
                 if (settings.persistentNotification) {
                     com.antiv.app.service.StatusService.start(context)
                 }
+                // v1.4.3: si quedaron restos de la regla de DNS del filtro, se quitan
+                runCatching {
+                    com.antiv.app.service.UrlFilterRulesGuard.cleanOrphans(
+                        context,
+                        enabled = settings.urlFilterEnabled
+                    )
+                }
                 ScanScheduler.apply(context, settings)
                 UpdateScheduler.apply(context, settings)
                 var bootScan = false

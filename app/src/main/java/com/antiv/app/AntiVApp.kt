@@ -78,6 +78,16 @@ class AntiVApp : Application() {
             }.start()
             // v1.4.2: reglas iptables ANTIV_* huerfanas (firewall apagado)
             com.antiv.app.service.FirewallOrphanCleaner.cleanIfFirewallOff(this, allowRootProbe = false)
+            // v1.4.3: restos de la regla de DNS del filtro de URL (dejaban el
+            // telefono sin red hasta reiniciar)
+            Thread {
+                runCatching {
+                    com.antiv.app.service.UrlFilterRulesGuard.cleanOrphans(
+                        this,
+                        enabled = ServiceLocator.settingsRepository.settingsBlocking().urlFilterEnabled
+                    )
+                }
+            }.start()
             // v1.4.2: notificación persistente de estado (si la opción está activa)
             Thread { runCatching { com.antiv.app.service.StatusService.startIfEnabled(this) } }.start()
             // v1.4.1: limpia las detecciones falsas guardadas por el hash de contenido vacío

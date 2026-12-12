@@ -56,6 +56,8 @@ fun UpdatesScreen() {
     // mostraba progreso "en marcha" en cada apertura sin descargar nada.
     val updateActivity = com.antiv.app.ui.components.rememberUpdateActivity(context)
     val updating = updateActivity.active
+    // v1.4.2: estado de la descarga de bases (pausa/reanudar) para los botones
+    val updSession by com.antiv.app.engine.UpdateSession.ui.collectAsStateWithLifecycle()
     val settings by ServiceLocator.settingsRepository.settings
         .collectAsStateWithLifecycle(initialValue = AppSettings())
     val retryAt = settings.updateRetryAt
@@ -139,15 +141,61 @@ fun UpdatesScreen() {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                // v1.3.6: Detener aborta la descarga REAL; el trabajo
-                // programado y su próxima cita siguen intactos
-                OutlinedButton(
-                    onClick = { com.antiv.app.work.UpdateCancellation.stopAll(context) },
+            }
+            // v1.4.2: Pausar/Seguir y Detener, como en la notificacion fija.
+            // Detener aborta la descarga REAL; el trabajo programado y su
+            // proxima cita siguen intactos.
+            if (updSession.running || updSession.paused || updating) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("⏹️ " + stringResource(R.string.scan_stop))
+                    OutlinedButton(
+                        onClick = {
+                            if (updSession.paused) {
+                                com.antiv.app.engine.UpdateSession.clearPause()
+                                com.antiv.app.engine.UpdateSession.resumeUi()
+                                val req = androidx.work.OneTimeWorkRequestBuilder<com.antiv.app.work.DatabaseUpdateWorker>()
+                                    .setConstraints(
+                                        Constraints.Builder()
+                                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                                            .build()
+                                    )
+                                    .setInputData(
+                                        androidx.work.workDataOf(
+                                            com.antiv.app.work.DatabaseUpdateWorker.KEY_SOURCE to "manual"
+                                        )
+                                    )
+                                    .build()
+                                WorkManager.getInstance(context).enqueueUniqueWork(
+                                    com.antiv.app.work.DatabaseUpdateWorker.MANUAL_UNIQUE_NAME,
+                                    ExistingWorkPolicy.KEEP,
+                                    req
+                                )
+                            } else {
+                                com.antiv.app.engine.UpdateSession.requestPause()
+                                runCatching { com.antiv.app.data.ClamAvDbDownloader.cancelActiveDownload() }
+                                com.antiv.app.engine.UpdateSession.markPaused()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            (if (updSession.paused) "▶️ " else "⏸️ ") +
+                                stringResource(
+                                    if (updSession.paused) R.string.scan_resume else R.string.scan_pause
+                                )
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { com.antiv.app.work.UpdateCancellation.stopAll(context) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("⏹️ " + stringResource(R.string.scan_stop))
+                    }
                 }
-            } else if (updateActivity.scheduled && updateActivity.nextScheduledAt > 0) {
+            }
+            if (!updSession.running && !updSession.paused && updateActivity.scheduled && updateActivity.nextScheduledAt > 0) {
                 // v1.3.6: la programada se muestra como cita futura, no como
                 // descarga en marcha
                 Text(
@@ -210,7 +258,8 @@ fun UpdatesScreen() {
         val urlFilterRepo = ServiceLocator.urlFilterRepository
         val urlLastError by urlFilterRepo.lastError.collectAsStateWithLifecycle()
         val scope = rememberCoroutineScope()
-        var listsUpdating by remember { mutableStateOf(false) }
+        val urlUpd by com.antiv.app.data.urlfilter.UrlUpdateSession.ui.collectAsStateWithLifecycle()
+        val listsUpdating = urlUpd.running || urlUpd.paused
         SectionCard(title = stringResource(R.string.updates_lists_title)) {
             Text(
                 stringResource(
@@ -268,15 +317,56 @@ fun UpdatesScreen() {
                 )
             }
             if (listsUpdating) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                if (urlUpd.total > 0) {
+                    LinearProgressIndicator(
+                        progress = { (urlUpd.done.toFloat() / urlUpd.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        stringResource(
+                            if (urlUpd.paused) R.string.status_update_db_paused else R.string.updates_lists_title
+                        ) + "  " + urlUpd.done + "/" + urlUpd.total,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (urlUpd.paused) {
+                                com.antiv.app.data.urlfilter.UrlUpdateSession.resume()
+                                scope.launch { runCatching { urlFilterRepo.refreshLists() } }
+                            } else {
+                                com.antiv.app.data.urlfilter.UrlUpdateSession.pause()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            (if (urlUpd.paused) "▶️ " else "⏸️ ") +
+                                stringResource(
+                                    if (urlUpd.paused) R.string.scan_resume else R.string.scan_pause
+                                )
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { com.antiv.app.data.urlfilter.UrlUpdateSession.stop() },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("⏹️ " + stringResource(R.string.scan_stop))
+                    }
+                }
             }
             Button(
                 enabled = !listsUpdating,
                 onClick = {
                     scope.launch {
-                        listsUpdating = true
                         runCatching { urlFilterRepo.refreshLists() }
-                        listsUpdating = false
                     }
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -295,9 +385,7 @@ fun UpdatesScreen() {
                     enabled = !listsUpdating,
                     onClick = {
                         scope.launch {
-                            listsUpdating = true
                             runCatching { urlFilterRepo.refreshLists(onlyCustom = true) }
-                            listsUpdating = false
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -329,9 +417,7 @@ fun UpdatesScreen() {
                     request
                 )
                 scope.launch {
-                    listsUpdating = true
                     runCatching { urlFilterRepo.refreshLists() }
-                    listsUpdating = false
                 }
             },
             modifier = Modifier.fillMaxWidth()

@@ -23,7 +23,9 @@ object UpdateSession {
         val finished: Boolean = false,
         val message: String? = null,
         // v1.4.2: % TOTAL de la actualización (todos los archivos); -1 = sin datos de tamaño
-        val overallPercent: Int = -1
+        val overallPercent: Int = -1,
+        // v1.4.2: actualización en pausa por el usuario (se reanuda con Range)
+        val paused: Boolean = false
     )
 
     private val _ui = MutableStateFlow(UiState())
@@ -31,7 +33,31 @@ object UpdateSession {
 
     private val cancelFlag = AtomicBoolean(false)
 
+    /** v1.4.2: pausa (distinta de cancelar: conserva el .part y se reanuda). */
+    private val pauseFlag = AtomicBoolean(false)
+
     fun isCancelled(): Boolean = cancelFlag.get()
+
+    fun isPauseRequested(): Boolean = pauseFlag.get()
+
+    /** Pide la pausa: la descarga aborta y el .part se conserva. */
+    fun requestPause() {
+        pauseFlag.set(true)
+    }
+
+    fun clearPause() {
+        pauseFlag.set(false)
+    }
+
+    /** Estado visible en cuanto se pide la pausa (la notificación deja de girar). */
+    fun markPaused() = _ui.update {
+        it.copy(running = false, paused = true)
+    }
+
+    /** Al pulsar Seguir, la notificación vuelve a mostrar la barra al instante. */
+    fun resumeUi() = _ui.update {
+        it.copy(running = true, paused = false)
+    }
 
     // v1.4.2: cálculo del % total. Tamaños esperados = los archivos que ya hay en
     // disco (lo que se va a reemplazar); el archivo en curso usa su tamaño real.
@@ -44,6 +70,7 @@ object UpdateSession {
 
     fun begin(expectedSizes: Map<String, Long> = emptyMap()) {
         cancelFlag.set(false)
+        pauseFlag.set(false)
         synchronized(this) {
             expected = expectedSizes.filterValues { it > 0 }
             finished.clear()
@@ -96,6 +123,7 @@ object UpdateSession {
 
     fun cancel() {
         cancelFlag.set(true)
+        pauseFlag.set(false)
         // v1.4.2: running=false YA, para que la notificación persistente quite
         // la línea "Actualizando" y el botón Detener al instante (antes el
         // estado no cambiaba hasta que el worker moría, y parecía roto).
@@ -103,6 +131,6 @@ object UpdateSession {
     }
 
     fun finish(message: String?) = _ui.update {
-        it.copy(running = false, finished = true, message = message)
+        it.copy(running = false, paused = false, finished = true, message = message)
     }
 }

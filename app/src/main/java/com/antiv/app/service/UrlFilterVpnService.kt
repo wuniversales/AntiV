@@ -279,16 +279,28 @@ class UrlFilterVpnService : VpnService() {
             stopSelf()
             return
         }
+        // v1.4.3: PRIMERO el resolutor, DESPUES desviar el DNS. Al reves habia
+        // una ventana (y la sonda de red de Android cae justo ahi) en la que el
+        // DNS apuntaba a un puerto sin nadie escuchando: la red salia "sin
+        // internet" aunque luego navegara.
+        if (!runLocalDnsListener()) {
+            ServiceLocator.urlFilterRepository.setLastError(
+                getString(R.string.url_filter_err_dns_listener)
+            )
+            stopSelf()
+            return
+        }
         if (!applyShellRules(runner, add = true)) {
             ServiceLocator.urlFilterRepository.setLastError(
                 getString(R.string.url_filter_err_iptables)
             )
+            runCatching { localListener?.close() }
+            localListener = null
             stopSelf()
             return
         }
         shellRulesApplied = true
         ServiceLocator.urlFilterRepository.setLastError(null)
-        runLocalDnsListener()
     }
 
     private fun runnerFor(mode: ShellMode): com.antiv.app.engine.PrivilegedRunner = when (mode) {
@@ -301,28 +313,17 @@ class UrlFilterVpnService : VpnService() {
      * Añade o elimina la regla iptables. La salida se verifica porque los
      * runners ignoran el código de salida: encadenamos `&& echo IPTABLES_OK`.
      */
+    /**
+     * v1.4.3: poner o quitar la regla del DNS delegando en UrlFilterRulesGuard,
+     * que lleva la marca en disco y verifica de verdad con -C.
+     */
     private fun applyShellRules(
         runner: com.antiv.app.engine.PrivilegedRunner,
         add: Boolean
-    ): Boolean {
-        return if (add) {
-            // FIX v1.1.14: REDIRECT (y no DNAT a 127.0.0.1) para que el kernel
-            // reescriba el ORIGEN de las respuestas al resolver consultado;
-            // con DNAT el cliente DNS descartaba la respuesta (origen
-            // 127.0.0.1:5354 inesperado) y el filtro parecía no funcionar.
-            val ok4 = runner.runCommand("$IPTABLES_RULE && echo IPTABLES_OK")
-                ?.contains("IPTABLES_OK") == true
-            // IPv6: DROP del DNS saliente (el resolutor reintentará por IPv4,
-            // que sí está filtrado); best-effort si ip6tables no existe
-            runner.runCommand("$IP6TABLES_RULE && echo IP6_OK")
-            ok4
-        } else {
-            runner.runCommand("$IPTABLES_REMOVE && echo IPTABLES_REMOVED")
-            runner.runCommand("$IP6TABLES_REMOVE && echo IP6_REMOVED")
-            // Tras eliminar, -C debe fallar (la regla ya no existe)
-            runner.runCommand("$IPTABLES_CHECK && echo IPTABLES_PRESENT")
-                ?.contains("IPTABLES_PRESENT") != true
-        }
+    ): Boolean = if (add) {
+        UrlFilterRulesGuard.install(this, runner)
+    } else {
+        UrlFilterRulesGuard.uninstall(this, runner)
     }
 
     /**
@@ -330,11 +331,28 @@ class UrlFilterVpnService : VpnService() {
      * (el paquete redirigido llega por loopback pero una vinculación a
      * 127.0.0.1 exclusiva falla en algunos kernels con REDIRECT).
      */
-    private fun runLocalDnsListener() {
+    private fun runLocalDnsListener(): Boolean {
         val engine = DnsFilterEngine(this)
-        val socket = DatagramSocket(LOCAL_DNS_PORT)
+        // v1.4.3: reuseAddress + error controlado. Si el puerto no se puede
+        // abrir, el que llama quita la regla y para: antes se quedaba la regla
+        // puesta sin resolutor y el telefono se quedaba sin DNS.
+        val socket = try {
+            DatagramSocket(null).apply {
+                reuseAddress = true
+                bind(java.net.InetSocketAddress(LOCAL_DNS_PORT))
+            }
+        } catch (_: Throwable) {
+            return false
+        }
         localListener = socket
         val buffer = ByteArray(8192)
+        // v1.4.3: varias consultas a la vez. Antes se atendian de una en una:
+        // una sola consulta lenta (un reenvio que se quedaba esperando)
+        // bloqueaba a todas las demas y el navegador se quedaba sin resolver
+        // nada aunque el resolutor estuviera vivo.
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4) { r ->
+            Thread(r, "antiv-dns").apply { isDaemon = true }
+        }
         while (running) {
             val packet = DatagramPacket(buffer, buffer.size)
             try {
@@ -342,12 +360,25 @@ class UrlFilterVpnService : VpnService() {
             } catch (_: Exception) {
                 break // socket cerrado por stopFilter
             }
-            val response = engine.handle(buffer.copyOf(packet.length))
+            val query = buffer.copyOf(packet.length)
+            val clientAddress = packet.address
+            val clientPort = packet.port
             try {
-                socket.send(DatagramPacket(response, response.size, packet.address, packet.port))
+                pool.execute {
+                    val response = engine.handle(query)
+                    try {
+                        socket.send(
+                            DatagramPacket(response, response.size, clientAddress, clientPort)
+                        )
+                    } catch (_: Exception) {
+                    }
+                }
             } catch (_: Exception) {
+                break // pool cerrado
             }
         }
+        runCatching { pool.shutdownNow() }
+        return true
     }
 
     /** Bucle VPN: lee paquetes del túnel y atiende solo DNS UDP. */
@@ -480,6 +511,23 @@ class UrlFilterVpnService : VpnService() {
         running = false
         SharedVpnService.urlVpnWanted = false
         SharedVpnService.update(this)
+        // v1.4.3: PRIMERO la regla del DNS y verificada; despues se cierra el
+        // resolutor. Al reves (como estaba) cualquier fallo dejaba el DNS
+        // apuntando a un puerto sin nadie escuchando: sin red hasta reiniciar.
+        if (shellRulesApplied || UrlFilterRulesGuard.isPending(this)) {
+            val removed = runCatching { applyShellRules(runnerFor(mode), add = false) }
+                .getOrDefault(false)
+            if (removed) {
+                shellRulesApplied = false
+            } else {
+                // se queda la marca: se reintenta al abrir la app o al arrancar
+                runCatching {
+                    ServiceLocator.urlFilterRepository.setLastError(
+                        getString(R.string.url_filter_err_rules_left)
+                    )
+                }
+            }
+        }
         try {
             tun?.close()
         } catch (_: Exception) {
@@ -490,11 +538,6 @@ class UrlFilterVpnService : VpnService() {
         } catch (_: Exception) {
         }
         localListener = null
-        if (shellRulesApplied) {
-            shellRulesApplied = false
-            // Crítico: quitar la regla, o el DNS seguiría redirigido sin filtro
-            runCatching { applyShellRules(runnerFor(mode), add = false) }
-        }
         // v1.4.1: devolver el DNS privado original (en hilo: puede lanzar un shell)
         if (PrivateDnsGuard.hasPending(this)) {
             val t = Thread { runCatching { PrivateDnsGuard.restore(applicationContext) } }
@@ -534,21 +577,5 @@ class UrlFilterVpnService : VpnService() {
         /** Puerto del resolutor local al que iptables redirige el DNS. */
         const val LOCAL_DNS_PORT = 5354
 
-        private const val IPTABLES_COMMENT = "antiv_url_filter"
-        private const val IPTABLES_RULE =
-            "iptables -w -t nat -A OUTPUT -p udp --dport 53 -m comment " +
-                "--comment $IPTABLES_COMMENT -j REDIRECT --to-ports $LOCAL_DNS_PORT"
-        private const val IPTABLES_REMOVE =
-            "iptables -w -t nat -D OUTPUT -p udp --dport 53 -m comment " +
-                "--comment $IPTABLES_COMMENT -j REDIRECT --to-ports $LOCAL_DNS_PORT"
-        private const val IPTABLES_CHECK =
-            "iptables -w -t nat -C OUTPUT -p udp --dport 53 -m comment " +
-                "--comment $IPTABLES_COMMENT -j REDIRECT --to-ports $LOCAL_DNS_PORT"
-        private const val IP6TABLES_RULE =
-            "ip6tables -w -t nat -A OUTPUT -p udp --dport 53 -m comment " +
-                "--comment $IPTABLES_COMMENT -j DROP"
-        private const val IP6TABLES_REMOVE =
-            "ip6tables -w -t nat -D OUTPUT -p udp --dport 53 -m comment " +
-                "--comment $IPTABLES_COMMENT -j DROP"
     }
 }

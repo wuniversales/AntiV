@@ -187,7 +187,17 @@ class UrlFilterRepository(
             var baseUpdate = 0L
             var pornUpdate = 0L
             var customUpdate = 0L
+            // v1.4.2: estado para Pausar / Detener de la pantalla de Actualizaciones
+            UrlUpdateSession.begin(urls.size)
+            var index = 0
             for (url in urls) {
+                if (UrlUpdateSession.isStopRequested()) break
+                if (UrlUpdateSession.isPauseRequested()) {
+                    // pausa: lo ya descargado se queda y la sesion espera
+                    break
+                }
+                index++
+                UrlUpdateSession.step(index, url)
                 try {
                     val body = fetchList(url)
                     val result = UrlFilterParser.parse(body)
@@ -205,6 +215,9 @@ class UrlFilterRepository(
                     failures.add("$url: ${e.message ?: "error de red"}")
                 }
             }
+            // v1.4.2: si esta pausada, la sesion se queda en pausa (los botones
+            // siguen ahi para poder seguir); si no, termina y los botones se van
+            if (!UrlUpdateSession.isPauseRequested()) UrlUpdateSession.finish()
             // Borra las cachés de listas ya no activas (pornografia apagada o
             // filtros personalizados quitados)
             val keep = urls.map { UrlFilterParser.fileNameFor(it) }.toSet()

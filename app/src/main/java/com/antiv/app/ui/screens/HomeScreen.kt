@@ -1,6 +1,10 @@
 package com.antiv.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import com.antiv.app.ui.icons.Shield
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -28,9 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
@@ -87,7 +95,11 @@ fun HomeScreen(
     // todo apagado = "Sin protección" (ámbar, no verde)
     val unprotected = !attention && !settings.realtimeEnabled &&
         !settings.urlFilterEnabled && !settings.firewallEnabled
+    // v1.4.2: alguna proteccion apagada pero no todas = "Proteccion parcial"
+    val partial = !attention && !unprotected &&
+        (!settings.realtimeEnabled || !settings.urlFilterEnabled || !settings.firewallEnabled)
     val statusAmber = androidx.compose.ui.graphics.Color(0xFFFFB300)
+    val statusRed = androidx.compose.ui.graphics.Color(0xFFFF6B6B)
 
     Column(
         modifier = Modifier
@@ -105,28 +117,33 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        if (unprotected) Icons.Filled.Warning else Icons.Filled.Shield,
-                        contentDescription = null,
-                        tint = if (attention) MaterialTheme.colorScheme.error
-                        else if (unprotected) statusAmber else MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(48.dp)
+                    // v1.4.2: el escudo lleva el color y la insignia del estado
+                    // (ambar con "!" si es parcial, rojo con "X" si esta todo apagado)
+                    StatusShieldIcon(
+                        color = if (attention) MaterialTheme.colorScheme.error
+                        else if (unprotected) statusRed
+                        else if (partial) statusAmber else MaterialTheme.colorScheme.primary,
+                        badge = if (unprotected) "X" else if (partial) "!" else null,
+                        badgeColor = if (unprotected) statusRed else statusAmber
                     )
                     Column {
                         Text(
                             stringResource(
                                 if (attention) R.string.home_status_attention
                                 else if (unprotected) R.string.home_status_unprotected
+                                else if (partial) R.string.home_status_partial
                                 else R.string.home_status_protected
                             ),
                             style = MaterialTheme.typography.headlineSmall,
                             color = if (attention) MaterialTheme.colorScheme.error
-                            else if (unprotected) statusAmber else MaterialTheme.colorScheme.primary
+                            else if (unprotected) statusRed
+                            else if (partial) statusAmber else MaterialTheme.colorScheme.primary
                         )
                         Text(
                             stringResource(
                                 if (attention) R.string.home_status_subtitle_attention
                                 else if (unprotected) R.string.home_status_subtitle_unprotected
+                                else if (partial) R.string.home_status_subtitle_partial
                                 else R.string.home_status_subtitle_protected,
                                 pendingCount
                             ),
@@ -138,34 +155,22 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        if (settings.realtimeEnabled) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        stringResource(
-                            if (settings.realtimeEnabled) R.string.home_realtime_on else R.string.home_realtime_off
-                        ),
-                        style = MaterialTheme.typography.bodySmall
+                    ProtectionRow(
+                        on = settings.realtimeEnabled,
+                        allOff = unprotected,
+                        onText = stringResource(R.string.home_realtime_on),
+                        offText = stringResource(R.string.home_realtime_off)
                     )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        if (settings.urlFilterEnabled) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        stringResource(
-                            if (settings.urlFilterEnabled) R.string.home_url_filter_on else R.string.home_url_filter_off
-                        ),
-                        style = MaterialTheme.typography.bodySmall
+                    ProtectionRow(
+                        on = settings.urlFilterEnabled,
+                        allOff = unprotected,
+                        onText = stringResource(R.string.home_url_filter_on),
+                        offText = stringResource(R.string.home_url_filter_off)
                     )
                 }
                 // v1.2.1: el estado del cortafuegos se une a las protecciones
@@ -174,17 +179,11 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        if (settings.firewallEnabled) Icons.Filled.CheckCircle else Icons.Filled.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Text(
-                        stringResource(
-                            if (settings.firewallEnabled) R.string.home_firewall_on else R.string.home_firewall_off
-                        ),
-                        style = MaterialTheme.typography.bodySmall
+                    ProtectionRow(
+                        on = settings.firewallEnabled,
+                        allOff = unprotected,
+                        onText = stringResource(R.string.home_firewall_on),
+                        offText = stringResource(R.string.home_firewall_off)
                     )
                 }
                 // FIX v1.1.18: fecha de actualización de cada lista de
@@ -486,5 +485,88 @@ fun HomeScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * v1.4.2: escudo grande del estado con insignia opcional ("!" parcial,
+ * "X" todo apagado), en la misma posicion que en la notificacion.
+ */
+@Composable
+private fun StatusShieldIcon(color: Color, badge: String?, badgeColor: Color) {
+    Box(modifier = Modifier.size(48.dp)) {
+        Icon(
+            Icons.Filled.Shield,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier
+                .size(44.dp)
+                .align(Alignment.TopStart)
+        )
+        if (badge != null) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.8.dp, badgeColor, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    badge,
+                    color = badgeColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+/**
+ * v1.4.2: linea de una proteccion. Encendida, el check de siempre; apagada,
+ * triangulo ambar si el estado es parcial y X roja si estan todas apagadas.
+ */
+@Composable
+private fun ProtectionRow(on: Boolean, allOff: Boolean, onText: String, offText: String) {
+    val amber = Color(0xFFFFB300)
+    val red = Color(0xFFFF6B6B)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        when {
+            on -> Icon(
+                Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(18.dp)
+            )
+            allOff -> Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .border(1.6.dp, red, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Filled.Close,
+                    contentDescription = null,
+                    tint = red,
+                    modifier = Modifier.size(11.dp)
+                )
+            }
+            else -> Icon(
+                Icons.Filled.Warning,
+                contentDescription = null,
+                tint = amber,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Text(
+            if (on) onText else offText,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (on) MaterialTheme.colorScheme.onSurface else if (allOff) red else amber
+        )
     }
 }

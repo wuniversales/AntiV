@@ -130,6 +130,18 @@ class Notifier(private val context: Context) {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
 
+    /** v1.4.2: Pausar / Seguir de la descarga de bases desde la notificacion. */
+    private fun updatePauseIntent(paused: Boolean): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        if (paused) 1005 else 1004,
+        Intent(context, com.antiv.app.work.UpdatePauseReceiver::class.java)
+            .setAction(
+                if (paused) com.antiv.app.work.UpdatePauseReceiver.ACTION_RESUME
+                else com.antiv.app.work.UpdatePauseReceiver.ACTION_PAUSE
+            ),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
     private fun stopScanIntent(): PendingIntent = PendingIntent.getService(
         context,
         1001,
@@ -422,10 +434,29 @@ class Notifier(private val context: Context) {
         )
     }
 
+    /**
+     * v1.4.2: al terminar una actualizacion manual, el aviso va DENTRO de la
+     * notificacion fija (unos segundos y vuelve sola al estado normal) en vez
+     * de una notificacion aparte. Si la notificacion fija esta desactivada se
+     * mantiene el aviso suelto, que si no el usuario no se entera.
+     */
+    fun updateFinished(signatureCount: String) {
+        if (!persistentMode) {
+            notifyUpdateSuccess(signatureCount)
+            return
+        }
+        statusUpdateDoneText = signatureCount
+        statusUpdateDoneUntil = System.currentTimeMillis() + UPDATE_DONE_MS
+        runCatching { refreshStatus() }
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        h.postDelayed({ runCatching { refreshStatus() } }, UPDATE_DONE_MS + 600)
+    }
+
     fun notifyUpdateSuccess(signatureCount: String) {
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.notif_update_ok_title))
+            // v1.4.2: emoticono de informacion delante del titulo ("ℹ️ Bases de datos actualizadas")
+            .setContentTitle("ℹ️ " + context.getString(R.string.notif_update_ok_title))
             .setContentText(context.getString(R.string.notif_update_ok_text_fmt, signatureCount))
             .setContentIntent(contentIntent())
             .setAutoCancel(true)
@@ -451,6 +482,12 @@ class Notifier(private val context: Context) {
 
     /** Último estado conocido de protecciones y detecciones pendientes (lo publica StatusService). */
     @Volatile var statusPending: Int = 0
+
+    /** v1.4.2: hasta cuando la notificacion fija muestra "Base de datos actualizada". */
+    @Volatile var statusUpdateDoneUntil: Long = 0L
+
+    /** v1.4.2: firmas cargadas que se muestran tras una actualizacion manual. */
+    @Volatile var statusUpdateDoneText: String = ""
     @Volatile var statusRealtime: Boolean = true
     @Volatile var statusUrl: Boolean = false
     @Volatile var statusFirewall: Boolean = false
@@ -489,6 +526,7 @@ class Notifier(private val context: Context) {
      *  animación: con alerta el icono queda fijo. */
     private fun statusIconRes(scanning: Boolean, updating: Boolean, alert: Int = 0): Int {
         if (alert == 2) return R.drawable.ic_st_alert_threat
+        if (alert == 3) return R.drawable.ic_st_alert_off
         if (alert == 1) return R.drawable.ic_st_alert_warn
         val f = statusFrame
         val s = if (scanning) 1 + (f % 3) else 0
@@ -502,23 +540,77 @@ class Notifier(private val context: Context) {
         val attention = statusPending > 0
         // v1.4.2: sin amenazas pero con TODAS las protecciones apagadas = "Sin protección"
         val unprotected = !attention && !statusRealtime && !statusUrl && !statusFirewall
-        val title = (if (attention || unprotected) "⚠️ " else "🛡️ ") + context.getString(
+        // v1.4.2: alguna proteccion apagada pero no todas = "Proteccion parcial"
+        val partial = !attention && !unprotected &&
+            (!statusRealtime || !statusUrl || !statusFirewall)
+        // v1.4.2: el estado va SOLO en el escudo y en el color; el titulo va
+        // limpio, sin emoticonos delante.
+        val title = context.getString(
             if (attention) R.string.home_status_attention
             else if (unprotected) R.string.home_status_unprotected
+            else if (partial) R.string.home_status_partial
             else R.string.home_status_protected
         )
         val subtitle = context.getString(
             if (attention) R.string.home_status_subtitle_attention
             else if (unprotected) R.string.home_status_subtitle_unprotected
+            else if (partial) R.string.home_status_subtitle_partial
             else R.string.home_status_subtitle_protected,
             statusPending
         )
+        // v1.4.2: punto de color delante del titulo (el icono de la cabecera lo
+        // pone Android y no se puede cambiar por estado)
+        val stateDot = when {
+            attention || unprotected -> "\uD83D\uDD34 "   // rojo
+            partial -> "\uD83D\uDFE0 "                    // naranja
+            else -> "\uD83D\uDFE2 "                       // verde
+        }
+        // v1.4.2: color y escudo del estado, los mismos de la tarjeta de Inicio
+        val stateColor = if (attention || unprotected) COLOR_OFF
+        else if (partial) COLOR_PARTIAL else COLOR_OK
+        val stateIcon = if (attention || unprotected) R.drawable.ic_state_off
+        else if (partial) R.drawable.ic_state_partial else R.drawable.ic_state_ok
+        // v1.4.2: la notificacion fija hace tambien de aviso de actualizacion
+        // (ya no se publica una notificacion aparte de "Bases de datos").
+        val showingDone = statusUpdateDoneUntil > System.currentTimeMillis()
+        // v1.4.2: si escaneo y actualizacion coinciden, el titulo es el estado y
+        // cada tarea va en su linea (antes el titulo saltaba a "Actualizando"
+        // y escondia el escaneo).
+        val bothTasks = scan.running && upd.running
+        val shownTitle: String
+        val shownSubtitle: String
+        if (bothTasks) {
+            shownTitle = stateDot + title
+            shownSubtitle = subtitle
+        } else if (upd.running) {
+            shownTitle = context.getString(R.string.status_update_db_title)
+            shownSubtitle = if (upd.overallPercent >= 0) {
+                context.getString(R.string.status_update_db_pct_fmt, upd.overallPercent)
+            } else {
+                context.getString(R.string.status_updating)
+            }
+        } else if (upd.paused) {
+            shownTitle = context.getString(R.string.status_update_db_paused)
+            shownSubtitle = if (upd.overallPercent >= 0) {
+                context.getString(R.string.status_update_db_pct_fmt, upd.overallPercent)
+            } else {
+                context.getString(R.string.status_updating)
+            }
+        } else if (showingDone) {
+            shownTitle = "\u2139\ufe0f " + context.getString(R.string.status_update_db_done_title)
+            shownSubtitle = context.getString(R.string.notif_update_ok_text_fmt, statusUpdateDoneText)
+        } else {
+            shownTitle = stateDot + title
+            shownSubtitle = subtitle
+        }
         fun mark(on: Boolean) = if (on) "✅" else "❌"
         val rt = context.getString(R.string.status_realtime)
         val ur = context.getString(R.string.status_url)
         val fw = context.getString(R.string.status_firewall)
-        // Contraída: estado DESPUÉS de cada nombre ("Tiempo real ✅ · URL ❌ · Cortafuegos ❌")
-        val flags = "$rt ${mark(statusRealtime)} · $ur ${mark(statusUrl)} · $fw ${mark(statusFirewall)}"
+        // v1.3.43: contraída con el estado DELANTE de cada nombre y los
+        // separadores justos ("✅ Tiempo real·❌ URL·✅ Cortafuegos"): así el
+        // estado del cortafuegos se ve sin desplegar y la línea entra entera
+        val flags = "${mark(statusRealtime)} $rt·${mark(statusUrl)} $ur·${mark(statusFirewall)} $fw"
         // Desplegada: una protección por línea
         val flagsLines = "${mark(statusRealtime)} $rt\n${mark(statusUrl)} $ur\n${mark(statusFirewall)} $fw"
 
@@ -552,9 +644,9 @@ class Notifier(private val context: Context) {
             lines += scanLine
         }
         var updLine: String? = null
-        if (upd.running) {
-            updLine = "🔄 " + if (upd.overallPercent >= 0) {
-                context.getString(R.string.status_updating_pct_fmt, upd.overallPercent)
+        if (upd.running || upd.paused) {
+            updLine = (if (upd.paused) "⏸️ " else "🔄 ") + if (upd.overallPercent >= 0) {
+                context.getString(R.string.status_update_db_pct_fmt, upd.overallPercent)
             } else {
                 context.getString(R.string.status_updating)
             }
@@ -566,8 +658,18 @@ class Notifier(private val context: Context) {
         // eliminó: Android no permite quitar el icono de un FGS y el
         // transparente dejaba un hueco en la barra)
         val builder = NotificationCompat.Builder(context, CHANNEL_STATUS)
-            .setSmallIcon(statusIconRes(scan.running, upd.running, if (attention) 2 else if (unprotected) 1 else 0))
-            .setContentTitle(title)
+            .setSmallIcon(
+                statusIconRes(
+                    scan.running, upd.running,
+                    if (attention) 2 else if (unprotected) 3 else if (partial) 1 else 0
+                )
+            )
+            // v1.4.2: el escudo del estado va a la IZQUIERDA (dentro del diseno
+            // propio), no como icono grande a la derecha, que quedaba pegado al
+            // desplegable. La fila sigue tenida con el color del estado.
+            .setColor(stateColor)
+            .setColorized(true)
+            .setContentTitle(shownTitle)
             .setContentText(scanLine ?: updLine ?: flags)
             .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
             .setOngoing(true)
@@ -595,14 +697,13 @@ class Notifier(private val context: Context) {
             parts += ((scan.done.coerceIn(0, scan.total) * 100L) / scan.total).toInt()
         }
         if (upd.running && upd.overallPercent >= 0) parts += upd.overallPercent
-        if (scan.running || upd.running) {
-            // v1.4.2: diseño propio al desplegar: barra de escaneo + barra de bases de
-            // firmas + barra del TOTAL combinado (siempre la última). En reposo se
-            // mantiene el BigTextStyle de arriba.
-            runCatching {
+        // v1.4.2: diseno propio siempre (barras por tarea). OJO: la cabecera de
+        // la notificacion (icono de la app + nombre) la dibuja el sistema y no se
+        // puede sustituir; por eso el diseno NO lleva escudo propio: saldrian dos.
+        runCatching {
                 val big = android.widget.RemoteViews(context.packageName, R.layout.notif_status_big)
-                big.setTextViewText(R.id.st_title, title)
-                big.setTextViewText(R.id.st_subtitle, subtitle)
+                big.setTextViewText(R.id.st_title, shownTitle)
+                big.setTextViewText(R.id.st_subtitle, shownSubtitle)
                 big.setTextViewText(R.id.st_flags, flagsLines)
                 if (scan.running) {
                     big.setViewVisibility(R.id.st_scan_row, android.view.View.VISIBLE)
@@ -634,16 +735,40 @@ class Notifier(private val context: Context) {
                 // estándar de Android se dibuja también bajo el diseño propio desplegado y
                 // salía duplicada.
                 val small = android.widget.RemoteViews(context.packageName, R.layout.notif_status_small)
-                small.setTextViewText(R.id.ss_title, title)
+                small.setTextViewText(R.id.ss_title, shownTitle)
                 small.setTextViewText(R.id.ss_text, scanLine ?: updLine ?: flags)
                 if (total >= 0) small.setProgressBar(R.id.ss_bar, 100, total, false)
                 else small.setProgressBar(R.id.ss_bar, 100, 0, true)
-                builder.setStyle(NotificationCompat.DecoratedCustomViewStyle())
                 builder.setCustomContentView(small)
                 builder.setCustomBigContentView(big)
-            }
         }
-        if (scan.running) {
+        if (bothTasks) {
+            // v1.4.2: dos tareas a la vez. Cada accion dice de que es, y el
+            // Detener final para las dos (Android solo muestra tres).
+            builder.addAction(
+                0,
+                context.getString(
+                    if (scan.paused) R.string.status_act_resume_scan else R.string.status_act_pause_scan
+                ),
+                pauseScanIntent(scan.paused)
+            )
+            builder.addAction(
+                0,
+                context.getString(
+                    if (upd.paused) R.string.status_act_resume_update else R.string.status_act_pause_update
+                ),
+                updatePauseIntent(upd.paused)
+            )
+            builder.addAction(
+                0,
+                context.getString(R.string.status_act_stop_all),
+                PendingIntent.getBroadcast(
+                    context, 1006,
+                    Intent(context, com.antiv.app.work.StopAllReceiver::class.java),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+        } else if (scan.running) {
             builder.addAction(0, context.getString(R.string.status_stop_scan), stopScanIntent())
             builder.addAction(
                 0,
@@ -651,7 +776,13 @@ class Notifier(private val context: Context) {
                 pauseScanIntent(scan.paused)
             )
         }
-        if (upd.running) {
+        if (!bothTasks && (upd.running || upd.paused)) {
+            // v1.4.2: mismas acciones que el escaneo: pausar/seguir y detener
+            builder.addAction(
+                0,
+                context.getString(if (upd.paused) R.string.status_resume_scan else R.string.status_pause_scan),
+                updatePauseIntent(upd.paused)
+            )
             builder.addAction(
                 0,
                 context.getString(R.string.status_stop_update),
@@ -690,6 +821,13 @@ class Notifier(private val context: Context) {
             arrayOf(R.drawable.ic_st_2_0, R.drawable.ic_st_2_1, R.drawable.ic_st_2_2, R.drawable.ic_st_2_3, R.drawable.ic_st_2_4),
             arrayOf(R.drawable.ic_st_3_0, R.drawable.ic_st_3_1, R.drawable.ic_st_3_2, R.drawable.ic_st_3_3, R.drawable.ic_st_3_4)
         )
+        /** v1.4.2: colores del estado (los mismos de la tarjeta de Inicio). */
+        private const val COLOR_OK = 0xFF1F7A4D.toInt()
+        private const val COLOR_PARTIAL = 0xFF8A5A00.toInt()
+        private const val COLOR_OFF = 0xFF8C2B2B.toInt()
+
+        /** v1.4.2: cuanto tiempo se queda "Base de datos actualizada" en la notificacion fija. */
+        private const val UPDATE_DONE_MS = 8000L
         const val CHANNEL_SCANS = "antiv_scans"
         const val CHANNEL_DETECTIONS = "antiv_detections"
         const val CHANNEL_UPDATES = "antiv_updates"

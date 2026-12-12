@@ -148,6 +148,8 @@ data class AppSettings(
     val firewallLanPick: Boolean = false,
     /** v1.4.0: control de entrantes LAN por app («Servidor»), solo iptables */
     val firewallServerControl: Boolean = false,
+    // v1.3.44: compartir datos (punto de acceso) — encendido por defecto
+    val firewallTether: Boolean = true,
     /** v1.3.37: ON (defecto) = fila+filtro «Acceso Bluetooth» en el Cortafuegos */
     val firewallBtPick: Boolean = false,
     /** v1.3.37: ON (defecto) = fila+filtro «Ubicación» en el Cortafuegos */
@@ -214,6 +216,7 @@ class SettingsRepository(private val context: Context) {
         BackupKey("firewall_lan", "boolean", false),
         BackupKey("firewall_lan_pick", "boolean", false),
         BackupKey("firewall_server_control", "boolean", false),
+        BackupKey("firewall_tether", "boolean", true),
         BackupKey("firewall_rules", "stringSet", false),
         BackupKey("history_max_entries", "int", false),
         BackupKey("history_expiry_days", "int", false),
@@ -365,6 +368,7 @@ class SettingsRepository(private val context: Context) {
         val firewallLanMigrated = booleanPreferencesKey("firewall_lan_migrated")
         val firewallLanNotice = booleanPreferencesKey("firewall_lan_notice")
         val firewallServerControl = booleanPreferencesKey("firewall_server_control")
+        val firewallTether = booleanPreferencesKey("firewall_tether")
         val firewallBtPick = booleanPreferencesKey("firewall_bt_pick")
         val firewallLocPick = booleanPreferencesKey("firewall_loc_pick")
         val firewallRules = stringSetPreferencesKey("firewall_rules")
@@ -499,6 +503,7 @@ class SettingsRepository(private val context: Context) {
             firewallLan = prefs[Keys.firewallLan] ?: false,
             firewallLanPick = prefs[Keys.firewallLanPick] ?: false,
             firewallServerControl = prefs[Keys.firewallServerControl] ?: false,
+            firewallTether = prefs[Keys.firewallTether] ?: true,
             firewallBtPick = prefs[Keys.firewallBtPick] ?: false,
             firewallLocPick = prefs[Keys.firewallLocPick] ?: false,
             firewallRules = prefs[Keys.firewallRules] ?: emptySet(),
@@ -755,6 +760,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setFirewallServerControl(on: Boolean) =
         context.antivDataStore.edit { it[Keys.firewallServerControl] = on }
+
+    suspend fun setFirewallTether(on: Boolean) =
+        context.antivDataStore.edit { it[Keys.firewallTether] = on }
 
     suspend fun setScanMode(mode: String) = context.antivDataStore.edit { it[Keys.scanMode] = mode }
     suspend fun setUploadFullFile(on: Boolean) = context.antivDataStore.edit { it[Keys.uploadFull] = on }

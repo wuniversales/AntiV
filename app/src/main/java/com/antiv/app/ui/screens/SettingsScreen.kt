@@ -95,6 +95,7 @@ import kotlinx.coroutines.flow.first
 import com.antiv.app.ui.icons.Bluetooth
 import com.antiv.app.ui.icons.Dns
 import com.antiv.app.ui.icons.Home
+import com.antiv.app.ui.icons.Wifi
 import com.antiv.app.ui.icons.LocationOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1774,6 +1775,24 @@ fun SettingsFirewallScreen(onBack: () -> Unit) {
             )
         }
 
+        // v1.3.44: «Compartir datos» — el punto de acceso sigue teniendo
+        // internet con el cortafuegos encendido (encendido por defecto)
+        SectionCard(title = stringResource(R.string.fw_tether_card), icon = Icons.Filled.Wifi) {
+            SwitchRow(
+                title = stringResource(R.string.fw_tether_pick),
+                description = stringResource(R.string.fw_tether_pick_desc),
+                checked = settings.firewallTether,
+                onChange = { on ->
+                    scope.launch { ServiceLocator.settingsRepository.setFirewallTether(on) }
+                    if (fwStateS.running) {
+                        context.startForegroundService(
+                            Intent(context, FirewallVpnService::class.java)
+                                .setAction(FirewallVpnService.ACTION_REAPPLY)
+                        )
+                    }
+                }
+            )
+        }
         // v1.4.2: «Red local (LAN)» — la LAN esta bloqueada para TODAS las
         // apps; el interruptor muestra el chip "Red local" por app (lista
         // blanca, solo eficaz con iptables) en Cortafuegos
@@ -1912,6 +1931,82 @@ fun SettingsFirewallScreen(onBack: () -> Unit) {
                 )
             }
         }
+        // v1.3.42: diagnostico del bloqueo local — reglas reales y checks, para
+        // que se pueda mandar una captura cuando algo no cuadra
+        SectionCard(title = "\uD83E\uDE7A " + stringResource(R.string.fw_diag_title)) {
+            LanDiagnosticsContent(settings.firewallMode, fwStateS.running)
+        }
+    }
+}
+
+/** v1.3.42: diagnostico del bloqueo de red local (reglas reales + checks). */
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.LanDiagnosticsContent(
+    mode: String,
+    running: Boolean
+) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(running) {
+        if (running) {
+            text = withContext(Dispatchers.IO) {
+                ServiceLocator.firewallRepository.lanDiagnosticsBlocking(mode)
+            }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.fw_diag_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (!running) {
+            Text(
+                stringResource(R.string.fw_diag_off),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilledTonalButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        text = withContext(Dispatchers.IO) {
+                            ServiceLocator.firewallRepository.lanDiagnosticsBlocking(mode)
+                        }
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                modifier = Modifier.weight(1f)
+            ) { Text("\uD83D\uDD0E " + stringResource(R.string.fw_diag_run)) }
+            // v1.3.45: copiar el texto tal cual al portapapeles
+            FilledTonalButton(
+                onClick = {
+                    clipboard.setText(
+                        androidx.compose.ui.text.AnnotatedString(text)
+                    )
+                },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.weight(1f)
+            ) { Text("\uD83D\uDCCB " + stringResource(R.string.fw_diag_copy)) }
+        }
+        if (text.isNotBlank()) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+            )
+        }
+        // v1.3.46: «Limpiar» abajo del todo y a lo ancho de la tarjeta (al lado
+        // de los otros dos no cabia y el texto se partia en vertical)
+        FilledTonalButton(
+            onClick = { text = "" },
+            enabled = text.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("\uD83E\uDDF9 " + stringResource(R.string.fw_diag_clear)) }
     }
 }
 

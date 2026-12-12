@@ -181,6 +181,7 @@ class FirewallVpnService : VpnService() {
                         registerNetworkWatcher()
                         registerScreenWatcher()
                         startServerRefresh()
+                        startJumpWatcher()
                         val blocked = countBlocked(iface == null)
                         repository.setProvider(mode)
                         repository.setRunning(
@@ -255,6 +256,7 @@ class FirewallVpnService : VpnService() {
                 registerNetworkWatcher()
                 registerScreenWatcher()
                 startServerRefresh()
+                startJumpWatcher()
                 repository.setProvider(p)
                 repository.setRunning(
                     true, BACKEND_IPTABLES, countBlocked(iface == null), iface.orEmpty()
@@ -338,6 +340,50 @@ class FirewallVpnService : VpnService() {
     }
 
     /** v1.4.2: refresca cada ~45 s las reglas por puerto de «Servidor» (puertos nuevos). */
+    /**
+     * v1.3.45: vigila el salto desde OUTPUT. Algunas ROMs reescriben la cadena
+     * OUTPUT del filtro y dejan las reglas de ANTIV_FW sin efecto: el
+     * cortafuegos parece activo pero no bloquea nada (fue lo que paso en el
+     * movil de Jonatan: cadena llena de reglas y ningun salto). Cada 30 s se
+     * comprueba; si falta se vuelve a poner y, si la cadena entera desaparecio,
+     * se reaplica todo.
+     */
+    private fun startJumpWatcher() {
+        val g = gen
+        val t = Thread({
+            try {
+                while (running && g == gen) {
+                    Thread.sleep(30_000)
+                    if (!running || g != gen) return@Thread
+                    if (!shellRulesApplied) continue
+                    val r = runner ?: continue
+                    val out = r.runCommand(
+                        "iptables -w -C OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
+                            " && echo J_OK" +
+                            " || { iptables -w -I OUTPUT 1 -j ${FirewallRepository.IPTABLES_CHAIN} 2>&1" +
+                            " && echo J_FIXED; }"
+                    ).orEmpty()
+                    if (out.contains("J_FIXED")) {
+                        ServiceLocator.firewallRepository.setJumpError(null)
+                    }
+                    val chain = r.runCommand(
+                        "iptables -w -S ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null | head -1"
+                    ).orEmpty()
+                    // v1.3.46: si la cadena desaparecio, o esta pero sin los
+                    // REJECT de red local (aplicacion a medias), se reaplica
+                    val rejects = if (chain.isBlank()) 0 else r.runCommand(
+                        "iptables -w -S ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null | grep -c REJECT"
+                    ).orEmpty().trim().toIntOrNull() ?: 0
+                    if (chain.isBlank() || rejects == 0) rebuild()
+                }
+            } catch (_: InterruptedException) {
+            } catch (_: Throwable) {
+            }
+        }, "antiv-fw-jump")
+        t.isDaemon = true
+        t.start()
+    }
+
     private fun startServerRefresh() {
         val g = gen
         val t = Thread({
@@ -592,6 +638,11 @@ class FirewallVpnService : VpnService() {
             val settings = runBlocking {
                 ServiceLocator.settingsRepository.settings.first()
             }
+            // v1.3.42 (fix accesos locales): la LAN se bloquea tambien con el
+            // selector por app encendido. Antes dependia SOLO del ajuste oculto
+            // "firewallLan" (lo escribe una migracion), asi que el chip podia
+            // decir "Accesos locales bloqueados" sin que existiera ninguna regla.
+            val lanEnforce = settings.firewallLan || settings.firewallLanPick
             // Con cero apps bloqueadas igual hay que aplicar las reglas
             // globales: forzamos una tanda vacía
             val chunks = if (blocked.isEmpty()) listOf(emptyList()) else blocked.chunked(20)
@@ -621,55 +672,180 @@ class FirewallVpnService : VpnService() {
             // Cola con las reglas globales (orden dentro de la cadena:
             // REJECT por UID → ACCEPT entrantes → REJECT LAN). El -N con
             // `|| true` cubre el caso de cero apps bloqueadas (cadena nueva)
-            val tail = StringBuilder()
-            tail.append("iptables -w -N ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null || true")
-            // v1.3.10: SIEMPRE activo — las respuestas a conexiones iniciadas
-            // desde fuera (servidor local) pasan; el control fino por app de
-            // las ENTRANTES vive en los chips "Conexiones entrantes" (INPUT).
-            // conntrack es el mismo match que usa netd, siempre disponible
-            // en Android
-            tail.append(" && iptables -w -A ${FirewallRepository.IPTABLES_CHAIN}")
-                .append(" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
-            if (settings.firewallLan) {
-                // v1.4.2: con el selector "Elegir apps con acceso" activo, las
-                // apps marcadas con el chip "Red local" se exceptuan del bloqueo
-                // (ACCEPT por UID y rango ANTES de los REJECT; iptables gana la
-                // primera regla que casa)
-                if (settings.firewallLanPick) {
-                    val repository = ServiceLocator.firewallRepository
-                    val lanUids = repository.rulesSnapshot().values
-                        .filter { it.lan && it.uid != self }
-                        .map { it.uid }
-                        .distinct()
-                    for (uid in lanUids) {
-                        for (range in listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")) {
-                            tail.append(" && iptables -w -A ${FirewallRepository.IPTABLES_CHAIN}")
+            // v1.3.46: la cadena se monta por TANDAS de 12 reglas. Antes era
+            // un solo comando con mas de cien llamadas a iptables encadenadas
+            // con &&: si el runner lo cortaba a medias, la cadena quedaba sin
+            // los REJECT de red local y sin el salto, y nadie se enteraba (fue
+            // lo que paso en el movil de Jonatan con 23 apps marcadas).
+            val chain = FirewallRepository.IPTABLES_CHAIN
+            r.runCommand(
+                "iptables -w -N $chain 2>/dev/null || true; iptables -w -F $chain && echo FW_CLEAN"
+            )
+            // respuestas a conexiones iniciadas desde fuera (servidor local)
+            r.runCommand(
+                "iptables -w -A $chain -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT 2>/dev/null || true"
+            )
+            val lanRanges = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
+            val lanUids = if (settings.firewallLanPick) {
+                ServiceLocator.firewallRepository.rulesSnapshot().values
+                    .filter { it.lan && it.uid != self }
+                    .map { it.uid }
+                    .distinct()
+            } else emptyList()
+            val tailRules = ArrayList<String>()
+            // salida por las interfaces de comparticion (punto de acceso)
+            if (settings.firewallTether) {
+                for (iface in FirewallRepository.TETHER_IFACES) tailRules += " -o $iface -j ACCEPT"
+            }
+            // apps marcadas con acceso local (ACCEPT antes que los REJECT)
+            if (lanEnforce && settings.firewallLanPick) {
+                for (uid in lanUids) {
+                    for (range in lanRanges) {
+                        tailRules += " -m owner --uid-owner $uid -d $range -j ACCEPT"
+                    }
+                }
+            }
+            if (lanEnforce) {
+                for (range in lanRanges) {
+                    tailRules += " -m owner --uid-owner $self -d $range -j ACCEPT"
+                }
+                for (range in lanRanges) {
+                    tailRules += " -d $range -j REJECT"
+                }
+            }
+            var applyError: String? = null
+            for (batch in tailRules.chunked(12)) {
+                val cmd = batch.joinToString(" && ") { "iptables -w -A $chain$it" } + " && echo FW_OK"
+                if (r.runCommand(cmd)?.contains("FW_OK") != true) {
+                    ok = false
+                    if (applyError == null) applyError = "cadena IPv4 incompleta (" + batch.size + " reglas)"
+                }
+            }
+            // v1.3.42 (fix accesos locales): DESCUBRIMIENTO local. Las camaras y
+            // casi cualquier equipo de la LAN se anuncian por DIFUSION
+            // (255.255.255.255) y MULTICAST (224.0.0.0/4, ff00::/8), que no caen
+            // en los rangos privados: por eso una app bloqueada seguia "viendo"
+            // la red local aunque no pudiera abrir conexiones. Se corta solo a
+            // UIDs de apps (>= 10000) para no tocar DHCP ni el sistema.
+            if (lanEnforce) {
+                fun discCmd(bin: String, ranges: List<String>): String {
+                    val sb = StringBuilder()
+                    sb.append("$bin -w -N ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null || true")
+                    for (range in ranges) {
+                        for (uid in lanUids) {
+                            sb.append("; $bin -w -A ${FirewallRepository.IPTABLES_CHAIN}")
                                 .append(" -m owner --uid-owner ").append(uid)
                                 .append(" -d ").append(range).append(" -j ACCEPT")
                         }
+                        sb.append("; $bin -w -A ${FirewallRepository.IPTABLES_CHAIN}")
+                            .append(" -m owner --uid-owner ").append(self)
+                            .append(" -d ").append(range).append(" -j ACCEPT")
+                        sb.append("; $bin -w -A ${FirewallRepository.IPTABLES_CHAIN}")
+                            .append(" -m owner --uid-owner 10000-2147483647")
+                            .append(" -d ").append(range).append(" -j DROP")
+                    }
+                    sb.append("; echo DISC_OK")
+                    return sb.toString()
+                }
+                r.runCommand(discCmd("iptables", listOf("255.255.255.255", "224.0.0.0/4")))
+                r.runCommand(discCmd("ip6tables", listOf("ff00::/8")))
+            }
+            // v1.3.42 (fix accesos locales): IPv6. El bloqueo saliente solo
+            // existia en iptables, asi que cualquier app seguia llegando a la
+            // red local por fe80::/fc00:: sin cortarse. Misma cadena, misma
+            // lista blanca por app y mismo REJECT.
+            if (lanEnforce) {
+                val v6Ranges = listOf("fe80::/10", "fc00::/7")
+                r.runCommand(
+                    "ip6tables -w -N $chain 2>/dev/null || true; ip6tables -w -F $chain && echo FW6_CLEAN"
+                )
+                r.runCommand(
+                    "ip6tables -w -A $chain -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT 2>/dev/null || true"
+                )
+                val v6Rules = ArrayList<String>()
+                if (settings.firewallTether) {
+                    for (iface in FirewallRepository.TETHER_IFACES) v6Rules += " -o $iface -j ACCEPT"
+                }
+                if (settings.firewallLanPick) {
+                    for (uid in lanUids) {
+                        for (range in v6Ranges) v6Rules += " -m owner --uid-owner $uid -d $range -j ACCEPT"
                     }
                 }
-                // v1.4.2: los REJECT de LAN YA NO dependen del UID de AntiV (si
-                // quedaban huerfanos tras reinstalar, rechazaban a todas las apps,
-                // AntiV incluida). AntiV se exceptua con un ACCEPT previo; un
-                // ACCEPT huerfano con un UID viejo es inofensivo.
-                val lanRanges = listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
-                for (range in lanRanges) {
-                    tail.append(" && iptables -w -A ${FirewallRepository.IPTABLES_CHAIN}")
-                        .append(" -m owner --uid-owner ").append(self)
-                        .append(" -d ").append(range).append(" -j ACCEPT")
+                for (range in v6Ranges) v6Rules += " -m owner --uid-owner $self -d $range -j ACCEPT"
+                for (range in v6Ranges) v6Rules += " -d $range -j REJECT"
+                var v6err: String? = null
+                for (batch in v6Rules.chunked(12)) {
+                    val cmd = batch.joinToString(" && ") { "ip6tables -w -A $chain$it" } + " && echo FW6_OK"
+                    val out = r.runCommand(cmd).orEmpty()
+                    if (!out.contains("FW6_OK") && v6err == null) v6err = out.trim().take(200)
                 }
-                for (range in lanRanges) {
-                    tail.append(" && iptables -w -A ${FirewallRepository.IPTABLES_CHAIN}")
-                        .append(" -d ").append(range).append(" -j REJECT")
+                r.runCommand(
+                    "ip6tables -w -C OUTPUT -j $chain 2>/dev/null" +
+                        " || ip6tables -w -I OUTPUT 1 -j $chain 2>/dev/null"
+                )
+                val chk6 = r.runCommand("ip6tables -w -S $chain 2>&1 | head -1").orEmpty()
+                ServiceLocator.firewallRepository.setV6Error(
+                    when {
+                        chk6.isBlank() -> v6err ?: "la cadena IPv6 no se creo"
+                        v6err != null -> v6err
+                        else -> null
+                    }
+                )
+            }
+            // v1.3.44: FORWARD explicito por las interfaces de comparticion, en
+            // los dos sentidos. La app nunca toco FORWARD, pero asi no depende
+            // de lo que haga la ROM con el NAT del punto de acceso.
+            if (settings.firewallTether) {
+                val fwdRules = ArrayList<String>()
+                for (iface in FirewallRepository.TETHER_IFACES) {
+                    for (bin in listOf("iptables", "ip6tables")) {
+                        for (dir in listOf("-i", "-o")) fwdRules += "$bin|$dir|$iface"
+                    }
+                }
+                for (batch in fwdRules.chunked(8)) {
+                    val cmd = batch.joinToString(" && ") {
+                        val (bin, dir, iface) = it.split("|")
+                        "$bin -w -C FORWARD $dir $iface -j ACCEPT 2>/dev/null" +
+                            " || $bin -w -I FORWARD 1 $dir $iface -j ACCEPT 2>/dev/null"
+                    } + " && echo FWD_OK"
+                    r.runCommand(cmd)
                 }
             }
-            tail.append(" && echo FW_OK")
-            if (r.runCommand(tail.toString())?.contains("FW_OK") != true) ok = false
-            // salto desde OUTPUT (sin duplicar)
-            val jump = "iptables -w -C OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
-                " || iptables -w -A OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} && echo JUMP_OK"
-            if (r.runCommand(jump)?.contains("JUMP_OK") != true) ok = false
+            // v1.3.42: comprobacion REAL de que el REJECT de LAN quedo puesto.
+            // Si el encadenado fallo a medias se reintenta suelto, para que el
+            // chip no diga "bloqueado" sin regla detras.
+            if (lanEnforce) {
+                val chk = r.runCommand(
+                    "iptables -w -C ${FirewallRepository.IPTABLES_CHAIN} -d 192.168.0.0/16 -j REJECT 2>/dev/null" +
+                        " && echo LAN_OK || echo LAN_MISSING"
+                )
+                if (chk?.contains("LAN_OK") != true) {
+                    r.runCommand(
+                        lanRanges.joinToString(" && ") {
+                            "iptables -w -A ${FirewallRepository.IPTABLES_CHAIN} -d $it -j REJECT"
+                        } + " && echo LAN_FIXED"
+                    )
+                }
+            }
+            ServiceLocator.firewallRepository.setApplyError(applyError)
+            // salto desde OUTPUT (sin duplicar). v1.3.45: se comprueba de
+            // verdad y, si no queda puesto, se reintenta arriba del todo; el
+            // error real se guarda para el panel de diagnostico (sin salto las
+            // reglas existen pero no se aplican a nada).
+            val jump = "(iptables -w -C OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
+                " || iptables -w -A OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
+                " || iptables -w -I OUTPUT 1 -j ${FirewallRepository.IPTABLES_CHAIN} 2>&1)" +
+                " ; iptables -w -C OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
+                " && echo JUMP_OK || echo JUMP_FAIL"
+            val jumpOut = r.runCommand(jump).orEmpty()
+            if (jumpOut.contains("JUMP_OK")) {
+                ServiceLocator.firewallRepository.setJumpError(null)
+            } else {
+                ok = false
+                ServiceLocator.firewallRepository.setJumpError(
+                    jumpOut.replace("JUMP_FAIL", "").trim().take(240).ifBlank { "sin respuesta del metodo" }
+                )
+            }
             // v1.4.0: «Servidor» — control de ENTRANTES desde la red local por
             // app (lista blanca). OFF por defecto. Solo iptables. Se rechazan
             // conexiones NUEVAS desde redes privadas (IPv4 e IPv6) hacia las
@@ -684,6 +860,26 @@ class FirewallVpnService : VpnService() {
                     " && iptables -w -F ${FirewallRepository.IPTABLES_CHAIN}" +
                     " && iptables -w -X ${FirewallRepository.IPTABLES_CHAIN}" +
                     " && echo FW_REMOVED"
+            )
+            // v1.3.44: al parar se retiran tambien las reglas de FORWARD
+            runCatching {
+                val del = StringBuilder()
+                for (iface in FirewallRepository.TETHER_IFACES) {
+                    for (bin in listOf("iptables", "ip6tables")) {
+                        for (dir in listOf("-i", "-o")) {
+                            del.append("; $bin -w -D FORWARD $dir $iface -j ACCEPT 2>/dev/null")
+                        }
+                    }
+                }
+                del.append("; true")
+                r.runCommand(del.toString())
+            }
+            // v1.3.42: al parar tambien se retiran las reglas IPv6 de LAN
+            r.runCommand(
+                "ip6tables -w -D OUTPUT -j ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null || true" +
+                    "; ip6tables -w -F ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
+                    "; ip6tables -w -X ${FirewallRepository.IPTABLES_CHAIN} 2>/dev/null" +
+                    "; echo FW6_REMOVED"
             )
             removeServerRules(r)
             ServiceLocator.firewallRepository.setInboundWarning(null)
