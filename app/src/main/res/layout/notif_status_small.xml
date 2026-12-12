@@ -23,11 +23,15 @@
             android:layout_height="wrap_content"
             android:singleLine="true" />
 
+        <!-- v1.4.3: 12sp en la linea comprimida. A 14sp el texto
+             "✅ Tiempo real·✅ URL·✅ Cortafuegos" no cabia y la ultima
+             palabra salia cortada ("Cortafue..."). -->
         <TextView
             android:id="@+id/ss_text"
             style="@style/TextAppearance.Compat.Notification"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:textSize="12sp"
             android:singleLine="true" />
 
         <ProgressBar
