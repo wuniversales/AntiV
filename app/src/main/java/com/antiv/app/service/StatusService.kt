@@ -30,18 +30,25 @@ class StatusService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
     private var ticker: Job? = null
+    /** v1.4.7: esta instancia ya se puso en primer plano. */
+    @Volatile private var fgDone = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notifier = ServiceLocator.notifier
         notifier.persistentMode = true
+        // v1.4.7: el mismo objeto mientras el contenido no cambie, y solo una
+        // vez por instancia: republicarla la despliega sola en la cortina.
         val ok = runCatching {
-            val n = notifier.statusNotification()
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(Notifier.ID_STATUS, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            } else {
-                startForeground(Notifier.ID_STATUS, n)
+            if (!fgDone) {
+                val n = notifier.statusForegroundNotification()
+                if (Build.VERSION.SDK_INT >= 34) {
+                    startForeground(Notifier.ID_STATUS, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                } else {
+                    startForeground(Notifier.ID_STATUS, n)
+                }
+                fgDone = true
             }
         }.isSuccess
         if (!ok) {
@@ -59,6 +66,7 @@ class StatusService : Service() {
                 .collect { (settings, pending) ->
                     if (!settings.persistentNotification) {
                         notifier.persistentMode = false
+                        fgDone = false
                         stopForeground(true)
                         stopSelf()
                         return@collect
@@ -72,18 +80,10 @@ class StatusService : Service() {
                     delay(700)
                 }
         }
-        // Animación del icono: cambia de fotograma ~1 vez por segundo SOLO mientras
-        // hay escaneo o descarga (el sistema limita las actualizaciones de una notificación)
+        // v1.4.8: sin animacion del icono. Republicar cada segundo para mover el
+        // fotograma hacia que la tarjeta se desplegara sola.
         ticker?.cancel()
-        ticker = scope.launch {
-            while (true) {
-                delay(1000)
-                if (ScanSession.ui.value.running || UpdateSession.ui.value.running) {
-                    notifier.statusFrame++
-                    runCatching { notifier.refreshStatus() }
-                }
-            }
-        }
+        ticker = null
         return START_STICKY
     }
 

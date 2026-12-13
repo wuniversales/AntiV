@@ -72,7 +72,7 @@ class ScanForegroundService : Service() {
             startForeground(
                 ServiceLocator.notifier.scanForegroundId(),
                 // v1.3.2: se parte del estado actual (con total si ya está cargado)
-                ServiceLocator.notifier.scanProgressNotification(
+                ServiceLocator.notifier.scanForegroundNotification(
                     ScanSession.ui.value.done, ScanSession.ui.value.paused, ScanSession.ui.value.total
                 )
             )

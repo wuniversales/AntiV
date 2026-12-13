@@ -76,9 +76,6 @@ class FirewallVpnService : VpnService() {
     @Volatile private var appliedPolicyPkgs: Set<String> = emptySet()
     @Volatile private var connmgrArgForm: String? = null
 
-    /** v1.4.6: el servicio ya publico su notificacion de primer plano. */
-    @Volatile private var fgPosted = false
-
     override fun onCreate() {
         super.onCreate()
         startForegroundWith(0)
@@ -97,11 +94,11 @@ class FirewallVpnService : VpnService() {
                     return START_NOT_STICKY
                 }
                 ACTION_REAPPLY -> if (running) {
-                    // v1.4.6: solo si el servicio aun NO esta en primer plano.
-                    // Volver a publicar la notificacion en cada reaplicacion
-                    // (acceso local, cambio de regla) hacia que Android mostrara
-                    // la tarjeta desplegada sola: esa era la regresion.
-                    if (!fgPosted) runCatching { startForegroundWith(0) }
+                    // v1.4.7: se vuelve a llamar SIEMPRE, pero foregroundFor ya
+                    // no republica si la notificacion es la misma. Hace falta
+                    // llamarlo para que el servicio pase de su notificacion
+                    // propia a la de estado (si no, quedan dos tarjetas).
+                    runCatching { startForegroundWith(0) }
                     rebuild()
                 }
                 else -> if (!running) {
@@ -161,6 +158,12 @@ class FirewallVpnService : VpnService() {
                 }
                 mode = settings.firewallMode
                 activeTech = settings.firewallTechnique
+                // v1.4.7: con la notificacion fija activa, este servicio usa la
+                // MISMA tarjeta de estado y retira la suya. Se decide aqui (y no
+                // al arrancar la app) para que no dependa de quien llegue antes:
+                // era lo que dejaba dos tarjetas en la cortina.
+                ServiceLocator.notifier.persistentMode = settings.persistentNotification
+                runCatching { startForegroundWith(0) }
                 // v1.3.3: métodos de bloqueo por POLÍTICAS DE SISTEMA (sin
                 // túnel VPN ni iptables) — ConnectivityManager y
                 // NetworkPolicyManager, aplicados vía shell privilegiada
@@ -1443,7 +1446,6 @@ class FirewallVpnService : VpnService() {
             .setOnlyAlertOnce(true)
             .build()
         ServiceLocator.notifier.foregroundFor(this, NOTIFICATION_ID, notification)
-        fgPosted = true
     }
 
     override fun onDestroy() {

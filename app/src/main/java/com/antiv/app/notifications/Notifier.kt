@@ -68,6 +68,16 @@ class Notifier(private val context: Context) {
         return legacyScanProgress(scanned, paused, total)
     }
 
+    /**
+     * v1.4.7: lo mismo, pero para startForeground: reutiliza el objeto de estado
+     * mientras el contenido no cambie, para no desplegar la tarjeta al empezar
+     * un escaneo.
+     */
+    fun scanForegroundNotification(scanned: Int, paused: Boolean = false, total: Int = 0): Notification {
+        if (persistentMode) return statusForegroundNotification()
+        return legacyScanProgress(scanned, paused, total)
+    }
+
     private fun legacyScanProgress(scanned: Int, paused: Boolean, total: Int): Notification =
         NotificationCompat.Builder(context, CHANNEL_SCANS)
             .setSmallIcon(R.drawable.ic_notification)
@@ -505,20 +515,43 @@ class Notifier(private val context: Context) {
      */
     fun foregroundFor(service: android.app.Service, ownId: Int, own: Notification) {
         if (!persistentMode) {
+            // v1.4.7: cada servicio vuelve a su notificacion propia
+            statusOwner = null
+            statusOwnerNotification = null
             service.startForeground(ownId, own)
             return
         }
+        val toPost = statusForegroundNotification()
+        val owner = service.javaClass.name
+        // v1.4.7: si este servicio ya tiene en primer plano EXACTAMENTE esta
+        // notificacion, no se vuelve a llamar. Cada republicacion con la
+        // cortina abierta hace que Android la muestre desplegada.
+        if (statusOwner == owner && statusOwnerNotification === toPost) return
+        service.startForeground(ID_STATUS, toPost)
+        statusOwner = owner
+        statusOwnerNotification = toPost
+        // v1.4.7: si el servicio venia publicando la suya (la del cortafuegos),
+        // se retira: en la cortina tiene que quedar UNA sola tarjeta.
+        if (ownId != ID_STATUS) runCatching {
+            NotificationManagerCompat.from(context).cancel(ownId)
+        }
+    }
+
+    /**
+     * v1.4.7: notificacion de estado para startForeground. Devuelve el MISMO
+     * objeto mientras el contenido no cambie, para que republicarla no la
+     * despliegue.
+     */
+    fun statusForegroundNotification(): Notification {
         val built = statusNotification()
-        val toPost = if (pendingStatusSignature == lastStatusSignature &&
-            lastStatusNotification != null
-        ) {
+        val reuse = pendingStatusSignature == lastStatusSignature && lastStatusNotification != null
+        return if (reuse) {
             lastStatusNotification!!
         } else {
             lastStatusSignature = pendingStatusSignature
             lastStatusNotification = built
             built
         }
-        service.startForeground(ID_STATUS, toPost)
     }
 
     /** Al parar un servicio que compartía el ID, Android puede retirar la notificación: se repinta. */
@@ -537,6 +570,10 @@ class Notifier(private val context: Context) {
     @Volatile private var pendingStatusSignature: String = ""
     /** v1.4.6: la MISMA notificacion se reutiliza si el contenido no cambia. */
     @Volatile private var lastStatusNotification: Notification? = null
+    /** v1.4.7: servicio que tiene ahora mismo la notificacion de estado en primer plano. */
+    @Volatile private var statusOwner: String? = null
+    /** v1.4.7: objeto que el sistema esta mostrando con el id de estado. */
+    @Volatile private var statusOwnerNotification: Notification? = null
 
     /**
      * Reconstruye y publica la notificación fija con el estado actual.
@@ -553,6 +590,7 @@ class Notifier(private val context: Context) {
             if (pendingStatusSignature != lastStatusSignature) {
                 lastStatusSignature = pendingStatusSignature
                 lastStatusNotification = built
+                statusOwnerNotification = built
                 notify(ID_STATUS, built)
             }
         }
@@ -568,7 +606,8 @@ class Notifier(private val context: Context) {
         if (alert == 2) return R.drawable.ic_st_alert_threat
         if (alert == 3) return R.drawable.ic_st_alert_off
         if (alert == 1) return R.drawable.ic_st_alert_warn
-        val f = statusFrame
+        // v1.4.8: icono quieto (antes giraba con statusFrame)
+        val f = 0
         val s = if (scanning) 1 + (f % 3) else 0
         val u = if (updating) 1 + (f % 4) else 0
         return STATUS_ICONS[s][u]
@@ -848,7 +887,9 @@ class Notifier(private val context: Context) {
             append(shownTitle).append('|').append(scanLine ?: updLine ?: flags)
             append('|').append(total).append('|').append(stateColor)
             append('|').append(scan.running).append('|').append(upd.running)
-            if (scan.running || upd.running) append('|').append(statusFrame)
+            // v1.4.8: fuera el fotograma. Republicar cada segundo para animar el
+            // icono desplegaba la tarjeta sola mientras habia un escaneo o una
+            // descarga; el usuario prefiere el icono quieto.
         }
         return builder.build()
     }
