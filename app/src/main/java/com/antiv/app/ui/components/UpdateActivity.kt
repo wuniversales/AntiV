@@ -57,13 +57,12 @@ fun rememberUpdateActivity(context: Context): UpdateActivity {
         val retryInfo = retry.firstOrNull()
         val running = listOfNotNull(periodicInfo, manualInfo, retryInfo)
             .firstOrNull { it.state == WorkInfo.State.RUNNING }
-        // Un manual/reintento ENQUEUED descargará en cuanto haya red: sigue
-        // contando como descarga activa. El periódico ENQUEUED solo espera su
-        // cita — eso es lo normal entre ejecuciones.
-        val pendingManual = listOfNotNull(manualInfo, retryInfo).firstOrNull {
-            it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED
-        }
-        val activeInfo = running ?: pendingManual
+        // v1.4.6: un manual/reintento EN COLА (ENQUEUED/BLOCKED) NO cuenta como
+        // descarga activa. Antes sí, y si WorkManager no llegaba a ejecutarlo
+        // (sin red, en cola para siempre) la pantalla de Inicio se quedaba con
+        // una barra de "cargando" que no terminaba nunca. Ahora la barra solo
+        // aparece cuando el trabajo está de verdad RUNNING.
+        val activeInfo = running
         val scheduledInfo = periodicInfo?.takeIf { it.state == WorkInfo.State.ENQUEUED }
         UpdateActivity(
             active = activeInfo != null,

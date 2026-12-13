@@ -512,10 +512,27 @@ class Notifier(private val context: Context) {
     fun scanForegroundId(): Int = if (persistentMode) ID_STATUS else ID_SCAN_PROGRESS
     fun updateForegroundId(): Int = if (persistentMode) ID_STATUS else ID_UPDATE_PROGRESS
 
-    /** Reconstruye y publica la notificación fija con el estado actual. */
+    /** v1.4.6: firma del ultimo contenido publicado (para no repetir avisos). */
+    @Volatile private var lastStatusSignature: String = ""
+    @Volatile private var pendingStatusSignature: String = ""
+
+    /**
+     * Reconstruye y publica la notificación fija con el estado actual.
+     *
+     * v1.4.6: si el contenido no ha cambiado NO se vuelve a publicar. Cada
+     * republicación con la cortina abierta hace que Android muestre la
+     * notificación desplegada, y al abrir la app se republicaba siempre (dos
+     * veces, a los 600 ms y a los 2,5 s), asi que se desplegaba sola.
+     */
     fun refreshStatus() {
         if (!persistentMode) return
-        runCatching { notify(ID_STATUS, statusNotification()) }
+        runCatching {
+            val notification = statusNotification()
+            if (pendingStatusSignature != lastStatusSignature) {
+                lastStatusSignature = pendingStatusSignature
+                notify(ID_STATUS, notification)
+            }
+        }
     }
 
     @Volatile var statusFrame: Int = 0
@@ -697,6 +714,8 @@ class Notifier(private val context: Context) {
             parts += ((scan.done.coerceIn(0, scan.total) * 100L) / scan.total).toInt()
         }
         if (upd.running && upd.overallPercent >= 0) parts += upd.overallPercent
+        // v1.4.6: fuera del runCatching para poder firmarlo abajo
+        val total = if (parts.isNotEmpty()) parts.average().toInt().coerceIn(0, 100) else -1
         // v1.4.2: diseno propio siempre (barras por tarea). OJO: la cabecera de
         // la notificacion (icono de la app + nombre) la dibuja el sistema y no se
         // puede sustituir; por eso el diseno NO lleva escudo propio: saldrian dos.
@@ -718,7 +737,6 @@ class Notifier(private val context: Context) {
                     if (upd.overallPercent >= 0) big.setProgressBar(R.id.st_upd_bar, 100, upd.overallPercent, false)
                     else big.setProgressBar(R.id.st_upd_bar, 100, 0, true)
                 } else big.setViewVisibility(R.id.st_upd_row, android.view.View.GONE)
-                val total = if (parts.isNotEmpty()) parts.average().toInt().coerceIn(0, 100) else -1
                 // v1.4.2: la barra TOTAL solo tiene sentido con DOS tareas a la vez
                 big.setViewVisibility(
                     R.id.st_total_row,
@@ -737,8 +755,16 @@ class Notifier(private val context: Context) {
                 val small = android.widget.RemoteViews(context.packageName, R.layout.notif_status_small)
                 small.setTextViewText(R.id.ss_title, shownTitle)
                 small.setTextViewText(R.id.ss_text, scanLine ?: updLine ?: flags)
-                if (total >= 0) small.setProgressBar(R.id.ss_bar, 100, total, false)
-                else small.setProgressBar(R.id.ss_bar, 100, 0, true)
+                // v1.4.6: la barra solo si hay una tarea en marcha. Antes se
+                // ponia en modo indeterminado cuando no habia nada, y quedaba
+                // una barra de "cargando" que no terminaba nunca.
+                if (!scan.running && !upd.running) {
+                    small.setViewVisibility(R.id.ss_bar, android.view.View.GONE)
+                } else {
+                    small.setViewVisibility(R.id.ss_bar, android.view.View.VISIBLE)
+                    if (total >= 0) small.setProgressBar(R.id.ss_bar, 100, total, false)
+                    else small.setProgressBar(R.id.ss_bar, 100, 0, true)
+                }
                 builder.setCustomContentView(small)
                 builder.setCustomBigContentView(big)
         }
@@ -792,6 +818,14 @@ class Notifier(private val context: Context) {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             )
+        }
+        // v1.4.6: firma de lo que se ve. Incluye el fotograma de la animacion
+        // solo cuando hay una tarea en marcha, para que el icono siga girando.
+        pendingStatusSignature = buildString {
+            append(shownTitle).append('|').append(scanLine ?: updLine ?: flags)
+            append('|').append(total).append('|').append(stateColor)
+            append('|').append(scan.running).append('|').append(upd.running)
+            if (scan.running || upd.running) append('|').append(statusFrame)
         }
         return builder.build()
     }
