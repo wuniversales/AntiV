@@ -496,9 +496,29 @@ class Notifier(private val context: Context) {
      * Primer plano de un servicio VPN (cortafuegos / filtro URL / túnel compartido).
      * Con la notificación persistente activa usa la notificación única; si no, la suya.
      */
+    /**
+     * v1.4.6: cuando la notificacion fija esta activa, TODOS los servicios que
+     * pasan a primer plano publican la MISMA notificacion de estado. Antes cada
+     * uno construia un objeto nuevo con el mismo id, y eso republica la tarjeta
+     * (Android la muestra desplegada si la cortina esta abierta). Ahora, si el
+     * contenido no ha cambiado, se reutiliza exactamente el mismo objeto.
+     */
     fun foregroundFor(service: android.app.Service, ownId: Int, own: Notification) {
-        if (persistentMode) service.startForeground(ID_STATUS, statusNotification())
-        else service.startForeground(ownId, own)
+        if (!persistentMode) {
+            service.startForeground(ownId, own)
+            return
+        }
+        val built = statusNotification()
+        val toPost = if (pendingStatusSignature == lastStatusSignature &&
+            lastStatusNotification != null
+        ) {
+            lastStatusNotification!!
+        } else {
+            lastStatusSignature = pendingStatusSignature
+            lastStatusNotification = built
+            built
+        }
+        service.startForeground(ID_STATUS, toPost)
     }
 
     /** Al parar un servicio que compartía el ID, Android puede retirar la notificación: se repinta. */
@@ -515,6 +535,8 @@ class Notifier(private val context: Context) {
     /** v1.4.6: firma del ultimo contenido publicado (para no repetir avisos). */
     @Volatile private var lastStatusSignature: String = ""
     @Volatile private var pendingStatusSignature: String = ""
+    /** v1.4.6: la MISMA notificacion se reutiliza si el contenido no cambia. */
+    @Volatile private var lastStatusNotification: Notification? = null
 
     /**
      * Reconstruye y publica la notificación fija con el estado actual.
@@ -527,10 +549,11 @@ class Notifier(private val context: Context) {
     fun refreshStatus() {
         if (!persistentMode) return
         runCatching {
-            val notification = statusNotification()
+            val built = statusNotification()
             if (pendingStatusSignature != lastStatusSignature) {
                 lastStatusSignature = pendingStatusSignature
-                notify(ID_STATUS, notification)
+                lastStatusNotification = built
+                notify(ID_STATUS, built)
             }
         }
     }

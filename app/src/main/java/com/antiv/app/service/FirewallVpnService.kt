@@ -76,6 +76,9 @@ class FirewallVpnService : VpnService() {
     @Volatile private var appliedPolicyPkgs: Set<String> = emptySet()
     @Volatile private var connmgrArgForm: String? = null
 
+    /** v1.4.6: el servicio ya publico su notificacion de primer plano. */
+    @Volatile private var fgPosted = false
+
     override fun onCreate() {
         super.onCreate()
         startForegroundWith(0)
@@ -94,10 +97,11 @@ class FirewallVpnService : VpnService() {
                     return START_NOT_STICKY
                 }
                 ACTION_REAPPLY -> if (running) {
-                    // el servicio ya esta en primer plano, pero un
-                    // startForegroundService obliga a volver a llamar a
-                    // startForeground en 5 s: se hace por si acaso
-                    runCatching { startForegroundWith(0) }
+                    // v1.4.6: solo si el servicio aun NO esta en primer plano.
+                    // Volver a publicar la notificacion en cada reaplicacion
+                    // (acceso local, cambio de regla) hacia que Android mostrara
+                    // la tarjeta desplegada sola: esa era la regresion.
+                    if (!fgPosted) runCatching { startForegroundWith(0) }
                     rebuild()
                 }
                 else -> if (!running) {
@@ -1439,6 +1443,7 @@ class FirewallVpnService : VpnService() {
             .setOnlyAlertOnce(true)
             .build()
         ServiceLocator.notifier.foregroundFor(this, NOTIFICATION_ID, notification)
+        fgPosted = true
     }
 
     override fun onDestroy() {
