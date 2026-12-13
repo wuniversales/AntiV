@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.antiv.app.ui.components.tvTextFieldEscape
 
 /**
  * v1.4.1: copia de seguridad de ajustes (incluye claves API) cifrada con una
@@ -309,7 +310,7 @@ fun BackupSection() {
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                     )
                     if (exporting && pass1.isNotEmpty() && !strong) {
                         val parts = listOfNotNull(
@@ -333,7 +334,7 @@ fun BackupSection() {
                             isError = mismatch,
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                         )
                         if (mismatch) {
                             Text(

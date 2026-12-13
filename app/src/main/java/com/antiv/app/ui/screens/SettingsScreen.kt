@@ -99,6 +99,7 @@ import com.antiv.app.ui.icons.Wifi
 import com.antiv.app.ui.icons.LocationOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.antiv.app.ui.components.tvTextFieldEscape
 
 private val dayLabelResources = listOf(
     R.string.day_monday,
@@ -486,7 +487,7 @@ private fun FilteringSection(
                 onValueChange = { newFilter = it },
                 label = { Text(stringResource(R.string.settings_url_filter_custom_hint)) },
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).tvTextFieldEscape()
             )
             TextButton(
                 onClick = {
@@ -573,7 +574,7 @@ private fun DomainListsSection(
                 onValueChange = { newBlacklist = it },
                 label = { Text(stringResource(R.string.settings_url_filter_blacklist_hint)) },
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).tvTextFieldEscape()
             )
             TextButton(
                 onClick = {
@@ -631,7 +632,7 @@ private fun DomainListsSection(
                 onValueChange = { newWhitelist = it },
                 label = { Text(stringResource(R.string.settings_url_filter_whitelist_hint)) },
                 singleLine = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).tvTextFieldEscape()
             )
             TextButton(
                 onClick = {
@@ -2084,14 +2085,14 @@ private fun androidx.compose.foundation.layout.ColumnScope.CaptivePortalContent(
                             onValueChange = { httpValue = it },
                             label = { Text("HTTP") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                         )
                         OutlinedTextField(
                             value = httpsValue,
                             onValueChange = { httpsValue = it },
                             label = { Text("HTTPS") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                         )
                     }
                 },
@@ -2970,7 +2971,7 @@ private fun UrlFilterSection(
                             onValueChange = { dohValue = it; dohError = false },
                             isError = dohError,
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                         )
                         if (dohError) {
                             Text(
@@ -3042,7 +3043,7 @@ private fun UrlFilterSection(
                                 onValueChange = { dotValue = it; dotError = false },
                                 isError = dotError,
                                 singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                             )
                             if (dotError) {
                                 Text(

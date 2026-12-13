@@ -419,11 +419,12 @@ fun FirewallScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                // v1.4.5 (TV): buscador con el campo de TV, para que el mando
+                // no se quede atrapado dentro (OK escribe, Arriba/Abajo o Atras salen)
+                com.antiv.app.ui.components.TvSearchField(
                     value = search,
                     onValueChange = { search = it },
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.fw_search_hint)) },
+                    placeholder = stringResource(R.string.fw_search_hint),
                     modifier = Modifier.weight(1f)
                 )
                 // v1.3.35: icono de filtro — abre el dialogo de filtros y

@@ -389,12 +389,13 @@ fun ScanScreen() {
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                OutlinedTextField(
+                // v1.4.5 (TV): mismo campo que el buscador del cortafuegos,
+                // para no quedarse atrapado con el mando en la tele
+                com.antiv.app.ui.components.TvSearchField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.url_scan_hint)) }
+                    placeholder = stringResource(R.string.url_scan_hint)
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Max),

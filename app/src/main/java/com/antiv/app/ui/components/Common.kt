@@ -54,6 +54,25 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntSize
 import com.antiv.app.ui.nav.LocalTvScreenTracker
 import com.antiv.app.ui.nav.tvTrackFocus
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.focus.FocusDirection
 
 /** v1.4.4 (TV): cuánto scrollear para mostrar un rect (fila o tarjeta):
  *  - si ya se ve ENTERO, no scrollea NADA;
@@ -366,7 +385,7 @@ fun EditableField(
                 Text(if (revealed) "🙈" else "👁️")
             }
         }),
-        modifier = modifier
+        modifier = modifier.tvTextFieldEscape()
             .fillMaxWidth()
             .onFocusChanged { f ->
                 if (f.isFocused) {
@@ -463,5 +482,161 @@ fun Submenu(content: @Composable ColumnScope.() -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) { content() }
+    }
+}
+
+/**
+ * v1.4.5 (TV): deja salir del campo de texto con el mando.
+ *
+ * En la tele, el campo que tiene el foco se queda las flechas para mover el
+ * cursor, asi que el D-pad no puede salir y el usuario se queda atrapado
+ * escribiendo. Este modificador mira Arriba y Abajo ANTES que el campo, cierra
+ * el teclado y pasa el foco al elemento que hay en esa direccion. Si no hay
+ * nada en esa direccion, suelta el foco igualmente para que el mando siga.
+ * En movil y tablet no hace nada, para no romper la edicion con teclado fisico.
+ */
+fun Modifier.tvTextFieldEscape(): Modifier = composed {
+    val context = LocalContext.current
+    val isTv = remember {
+        val um = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        um?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+    if (!isTv) {
+        this
+    } else {
+        val focusManager = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        this.onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) {
+                false
+            } else if (event.key == Key.DirectionUp || event.key == Key.DirectionDown) {
+                val dir = if (event.key == Key.DirectionDown) FocusDirection.Down else FocusDirection.Up
+                keyboard?.hide()
+                if (!focusManager.moveFocus(dir)) focusManager.clearFocus()
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+/**
+ * v1.4.5 (TV): buscador que no se traga el mando.
+ *
+ * En la tele, un OutlinedTextField con el foco se queda las flechas del mando
+ * (las usa para mover el cursor), asi que el D-pad no puede salir del campo y
+ * el usuario se queda atrapado dentro. Este campo separa "estar encima" de
+ * "estar escribiendo":
+ *  - Fuera del modo escritura el campo no toma el foco: el mando lo recorre
+ *    como cualquier otro elemento y OK entra a escribir.
+ *  - Escribiendo, Arriba/Abajo o Atras salen del campo, cierran el teclado y
+ *    devuelven el foco al propio buscador, desde donde el mando sigue su
+ *    recorrido normal.
+ * En movil y tablet se comporta igual que el OutlinedTextField de siempre.
+ */
+@Composable
+fun TvSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    label: String? = null,
+    imeAction: ImeAction = ImeAction.Done,
+    onDone: (() -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val isTv = remember {
+        val um = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        um?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val fieldRequester = remember { FocusRequester() }
+    val browseRequester = remember { FocusRequester() }
+    var editing by remember { mutableStateOf(false) }
+    var hasEdited by remember { mutableStateOf(false) }
+    var browseFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(4.dp)
+
+    fun stopEditing() {
+        editing = false
+        keyboard?.hide()
+        focusManager.clearFocus()
+    }
+
+    Box(modifier) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            placeholder = placeholder?.let { { Text(it) } },
+            label = label?.let { { Text(it) } },
+            // en la tele solo se puede escribir cuando se ha entrado con OK
+            readOnly = isTv && !editing,
+            keyboardOptions = KeyboardOptions(imeAction = imeAction),
+            keyboardActions = KeyboardActions(onDone = {
+                if (isTv) stopEditing() else {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                }
+                onDone?.invoke()
+            }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusProperties { if (isTv) canFocus = editing }
+                .focusRequester(fieldRequester)
+                .onPreviewKeyEvent { event ->
+                    if (isTv && editing && event.type == KeyEventType.KeyDown &&
+                        (event.key == Key.DirectionUp || event.key == Key.DirectionDown)
+                    ) {
+                        stopEditing()
+                        true
+                    } else {
+                        false
+                    }
+                }
+        )
+        if (isTv && !editing) {
+            // Capa enfocable encima del campo: el mando la recorre, OK entra a escribir
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clip(shape)
+                    .focusRequester(browseRequester)
+                    .onFocusChanged { browseFocused = it.isFocused }
+                    .focusable()
+                    .onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown &&
+                            (event.key == Key.DirectionCenter || event.key == Key.Enter)
+                        ) {
+                            editing = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .clickable { editing = true }
+                    .then(
+                        if (browseFocused) {
+                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                        } else {
+                            Modifier
+                        }
+                    )
+            )
+        }
+    }
+    if (isTv) {
+        BackHandler(enabled = editing) { stopEditing() }
+        LaunchedEffect(editing) {
+            if (editing) {
+                hasEdited = true
+                fieldRequester.requestFocus()
+                keyboard?.show()
+            } else if (hasEdited) {
+                browseRequester.requestFocus()
+            }
+        }
     }
 }

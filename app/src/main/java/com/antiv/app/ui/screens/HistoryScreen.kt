@@ -51,6 +51,7 @@ import com.antiv.app.data.db.SessionTypes
 import com.antiv.app.ui.components.DetectionFileCards
 import com.antiv.app.util.Formatters
 import kotlinx.coroutines.launch
+import com.antiv.app.ui.components.tvTextFieldEscape
 
 /** Historial de escaneos con detalle de detecciones y acciones.
  * v1.2.5: es una sub-pantalla abierta desde Inicio (onBack != null → botón
@@ -167,7 +168,7 @@ fun HistoryScreen(onBack: (() -> Unit)? = null) {
                                             onValueChange = { appQuery = it },
                                             singleLine = true,
                                             label = { Text(stringResource(R.string.hist_apps_search)) },
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier.fillMaxWidth().tvTextFieldEscape()
                                         )
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             listOf(
