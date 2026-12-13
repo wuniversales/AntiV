@@ -403,6 +403,8 @@
     <string name="fw_apply_hint">Les changements s\'appliquent instantanément tant que le pare-feu est actif. Touchez une app pour les actions privilégiées (forcer l\'arrêt, désactiver, désinstaller).</string>
     <string name="fw_empty_list">Aucune app pour ce filtre.</string>
     <string name="fw_policy_note">Bloquer le mobile bloque aussi le roaming. Les apps partageant le même UID Android partagent le verdict (comportement du système).</string>
+    <string name="fw_not_running">Le pare-feu est activé mais ne fonctionne pas. Les blocages ne s\'appliquent qu\'après son démarrage.</string>
+    <string name="fw_retry_start">Réessayer</string>
     <string name="fw_action_title">Actions privilégiées</string>
     <string name="fw_action_force_stop">Forcer l\'arrêt</string>
     <string name="fw_action_disable">Désactiver</string>

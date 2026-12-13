@@ -243,6 +243,21 @@ fun FirewallScreen() {
     // Ajustes → Cortafuegos)
     val (_, enableFirewall) = rememberFirewallEnable()
 
+    // v1.4.5: el interruptor dice lo GUARDADO, no si el motor esta vivo. En la
+    // tele el sistema puede matar el servicio: quedaba el interruptor en ON y
+    // la pantalla vacia. Al entrar, si esta encendido y no corre, se intenta
+    // arrancar UNA vez (sin bucles).
+    var autoStartTried by remember { mutableStateOf(false) }
+    LaunchedEffect(settings.firewallEnabled, fwState.running) {
+        if (settings.firewallEnabled && !fwState.running && !autoStartTried) {
+            autoStartTried = true
+            kotlinx.coroutines.delay(700)
+            if (!ServiceLocator.firewallRepository.state.value.running) {
+                enableFirewall(settings.firewallMode)
+            }
+        }
+    }
+
     /** Guarda el cambio de regla y reaplica en caliente si está corriendo. */
     fun setRule(
         entry: FirewallRepository.AppEntry,
@@ -271,10 +286,19 @@ fun FirewallScreen() {
             )
             ServiceLocator.firewallRepository.updateRule(updated)
             if (ServiceLocator.firewallRepository.state.value.running) {
-                context.startForegroundService(
-                    Intent(context, FirewallVpnService::class.java)
-                        .setAction(FirewallVpnService.ACTION_REAPPLY)
-                )
+                // v1.4.5: reponer reglas va a un servicio que YA esta en primer
+                // plano: startService basta y evita la obligacion de volver a
+                // llamar a startForeground en 5 s (una de las formas de que la
+                // app se cerrara de golpe al tocar un permiso). Si falla, se
+                // registra y la app sigue.
+                runCatching {
+                    context.startService(
+                        Intent(context, FirewallVpnService::class.java)
+                            .setAction(FirewallVpnService.ACTION_REAPPLY)
+                    )
+                }.onFailure {
+                    com.antiv.app.CrashReporter.log("reaplicar cortafuegos no arranco: " + it)
+                }
             }
         }
     }
@@ -386,6 +410,15 @@ fun FirewallScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            // v1.4.5: encendido en Ajustes pero el motor no corre (la tele mata
+            // el servicio): se dice claro en vez de dejar la pantalla a medias
+            if (!fwState.running && settings.firewallEnabled) {
+                Text(
+                    stringResource(R.string.fw_not_running),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
             // v1.2.9: se elimina la advertencia "Si Android activa «Bloquear
             // conexiones sin VPN»…" de esta pantalla
             fwState.lastError?.let { message ->
@@ -412,8 +445,28 @@ fun FirewallScreen() {
         // Cortafuegos (SettingsFirewallScreen)
 
         // v1.3.40 (voz 13:35): con el cortafuegos APAGADO se oculta toda la
-        // tarjeta «Apps» (buscador, filtros y lista); solo se ve encendido
-        if (fwState.running) SectionCard(title = "📱 " + stringResource(R.string.fw_apps)) {
+        // tarjeta «Apps» (buscador, filtros y lista).
+        // v1.4.5: se muestra con el INTERRUPTOR encendido, no solo con el motor
+        // en marcha. Antes, si el sistema mataba el servicio, la tarjeta
+        // desaparecia entera y la pantalla se quedaba vacia sin explicar nada.
+        if (settings.firewallEnabled) SectionCard(title = "📱 " + stringResource(R.string.fw_apps)) {
+            if (!fwState.running) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.fw_not_running),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(onClick = { enableFirewall(settings.firewallMode) }) {
+                        Text(stringResource(R.string.fw_retry_start))
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

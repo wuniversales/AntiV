@@ -403,6 +403,8 @@
     <string name="fw_apply_hint">As mudanças valem na hora enquanto o firewall estiver ativo. Toque numa app para ações privilegiadas (forçar parada, desativar, desinstalar).</string>
     <string name="fw_empty_list">Sem apps para este filtro.</string>
     <string name="fw_policy_note">Bloquear móvel inclui o roaming. Apps com o mesmo UID do Android compartilham o veredito (comportamento do sistema).</string>
+    <string name="fw_not_running">A firewall está ativada mas não está em execução. Os bloqueios só se aplicam depois de arrancar.</string>
+    <string name="fw_retry_start">Tentar novamente</string>
     <string name="fw_action_title">Ações privilegiadas</string>
     <string name="fw_action_force_stop">Forçar parada</string>
     <string name="fw_action_disable">Desativar</string>

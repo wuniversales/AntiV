@@ -82,24 +82,43 @@ class FirewallVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopFirewall()
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            ACTION_REAPPLY -> if (running) rebuild()
-            else -> if (!running) {
-                autoFailed.clear()
-                startFirewall()
-            } else {
-                // v1.4.1: cambio de modo/técnica EN CALIENTE: si los ajustes ya no
-                // coinciden con el método activo, se para el anterior y arranca el nuevo
-                val st = ServiceLocator.settingsRepository.settingsBlocking()
-                if (st.firewallMode != mode || st.firewallTechnique != activeTech) {
-                    startForegroundWith(0)
-                    restartFirewall()
+        // v1.4.5: aqui se aplican reglas (iptables, politicas, tunel) y una
+        // excepcion sin capturar MATABA la app entera: pasaba al conceder el
+        // acceso local a una app, que lanza una reaplicacion en caliente. Ahora
+        // se registra, se deja el motivo en el estado y la app sigue viva.
+        try {
+            when (intent?.action) {
+                ACTION_STOP -> {
+                    stopFirewall()
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
+                ACTION_REAPPLY -> if (running) {
+                    // el servicio ya esta en primer plano, pero un
+                    // startForegroundService obliga a volver a llamar a
+                    // startForeground en 5 s: se hace por si acaso
+                    runCatching { startForegroundWith(0) }
+                    rebuild()
+                }
+                else -> if (!running) {
+                    autoFailed.clear()
+                    startFirewall()
+                } else {
+                    // v1.4.1: cambio de modo/técnica EN CALIENTE: si los ajustes ya no
+                    // coinciden con el método activo, se para el anterior y arranca el nuevo
+                    val st = ServiceLocator.settingsRepository.settingsBlocking()
+                    if (st.firewallMode != mode || st.firewallTechnique != activeTech) {
+                        startForegroundWith(0)
+                        restartFirewall()
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            com.antiv.app.CrashReporter.log("FW onStartCommand fallo: " + t)
+            runCatching {
+                ServiceLocator.firewallRepository.setLastError(
+                    getString(R.string.fw_err_iptables) + " (" + (t.message ?: t.javaClass.simpleName) + ")"
+                )
             }
         }
         return START_STICKY
@@ -1236,8 +1255,39 @@ class FirewallVpnService : VpnService() {
         false
     }
 
-    /** Reconstruye túnel o reaplica iptables al cambiar la red/pantalla. */
+    /**
+     * v1.4.5: reponer reglas NUNCA en el hilo principal.
+     *
+     * Aqui dentro hay un runBlocking leyendo ajustes y decenas de comandos `su`
+     * con iptables, que tardan segundos. Se llamaba desde onStartCommand (hilo
+     * principal) y desde los avisos de red y pantalla, asi que al conceder un
+     * acceso local la app se quedaba colgada ("AntiV no responde" en el movil)
+     * y en la tele el sistema la mataba. Ahora el trabajo va al hilo de control
+     * en serie, que ya existe, y la app sigue respondiendo.
+     */
     private fun rebuild() {
+        if (!running) return
+        try {
+            ctl.execute {
+                try {
+                    rebuildBlocking()
+                } catch (t: Throwable) {
+                    com.antiv.app.CrashReporter.log("FW rebuild fallo: " + t)
+                    runCatching {
+                        ServiceLocator.firewallRepository.setLastError(
+                            getString(R.string.fw_err_iptables) + " (" +
+                                (t.message ?: t.javaClass.simpleName) + ")"
+                        )
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            com.antiv.app.CrashReporter.log("FW rebuild no se pudo encolar: " + t)
+        }
+    }
+
+    /** Cuerpo de [rebuild], siempre en el hilo de control. */
+    private fun rebuildBlocking() {
         if (!running) return
         synchronized(rebuildLock) {
             val settings = runBlocking {

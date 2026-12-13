@@ -90,6 +90,28 @@ class AntiVApp : Application() {
             }.start()
             // v1.4.2: notificación persistente de estado (si la opción está activa)
             Thread { runCatching { com.antiv.app.service.StatusService.startIfEnabled(this) } }.start()
+            // v1.4.5: si el cortafuegos está ENCENDIDO en Ajustes pero el servicio
+            // murió (una excepción, o el sistema lo mató en la tele), se vuelve a
+            // arrancar al abrir la app. Antes la pantalla de Cortafuegos se
+            // quedaba sin lista hasta apagar y encender el interruptor a mano.
+            ServiceLocator.appScope.launch {
+                runCatching {
+                    val st = ServiceLocator.settingsRepository.settings.first()
+                    if (st.firewallEnabled &&
+                        !ServiceLocator.firewallRepository.state.value.running
+                    ) {
+                        startForegroundService(
+                            android.content.Intent(
+                                this@AntiVApp,
+                                com.antiv.app.service.FirewallVpnService::class.java
+                            )
+                        )
+                        CrashReporter.log("cortafuegos: rearrancado al abrir la app")
+                    }
+                }.onFailure {
+                    CrashReporter.log("cortafuegos: no se pudo rearrancar: ${it.message}")
+                }
+            }
             // v1.4.1: limpia las detecciones falsas guardadas por el hash de contenido vacío
             ServiceLocator.appScope.launch {
                 runCatching { ServiceLocator.historyRepository.purgeKnownFalsePositives() }

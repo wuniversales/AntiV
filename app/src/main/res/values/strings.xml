@@ -501,6 +501,8 @@
     <string name="fw_apply_hint">Changes apply instantly while the firewall is active. Tap an app for privileged actions (force stop, disable, uninstall).</string>
     <string name="fw_empty_list">No apps for this filter.</string>
     <string name="fw_policy_note">Blocking mobile also blocks roaming. Apps sharing an Android UID share the verdict (system behaviour).</string>
+    <string name="fw_not_running">The firewall is on but not running. Blocks are not applied until it starts.</string>
+    <string name="fw_retry_start">Try again</string>
     <string name="fw_action_title">Privileged actions</string>
     <string name="fw_action_force_stop">Force stop</string>
     <string name="fw_action_disable">Disable</string>

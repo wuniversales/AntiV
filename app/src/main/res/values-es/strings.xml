@@ -501,6 +501,8 @@
     <string name="fw_apply_hint">Los cambios se aplican al instante si el cortafuegos está activo. Toca una app para acciones privilegiadas (forzar detención, deshabilitar, desinstalar).</string>
     <string name="fw_empty_list">No hay apps para este filtro.</string>
     <string name="fw_policy_note">Bloquear móvil incluye el roaming. Apps con el mismo UID de Android comparten veredicto (así funciona el sistema).</string>
+    <string name="fw_not_running">El cortafuegos está activado pero no está en marcha. Los bloqueos no se aplican hasta que arranque.</string>
+    <string name="fw_retry_start">Reintentar</string>
     <string name="fw_action_title">Acciones privilegiadas</string>
     <string name="fw_action_force_stop">Forzar detención</string>
     <string name="fw_action_disable">Deshabilitar</string>

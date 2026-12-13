@@ -403,6 +403,8 @@
     <string name="fw_apply_hint">Änderungen wirken sofort, solange der Firewall aktiv ist. Tippe auf eine App für privilegierte Aktionen (Stopp erzwingen, deaktivieren, deinstallieren).</string>
     <string name="fw_empty_list">Keine Apps für diesen Filter.</string>
     <string name="fw_policy_note">Mobil blockieren umfasst auch Roaming. Apps mit derselben Android-UID teilen sich das Urteil (Systemverhalten).</string>
+    <string name="fw_not_running">Die Firewall ist eingeschaltet, läuft aber nicht. Blockierungen greifen erst nach dem Start.</string>
+    <string name="fw_retry_start">Erneut versuchen</string>
     <string name="fw_action_title">Privilegierte Aktionen</string>
     <string name="fw_action_force_stop">Stopp erzwingen</string>
     <string name="fw_action_disable">Deaktivieren</string>
