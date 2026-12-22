@@ -45,7 +45,8 @@ data class OnlineConfig(
     val securezzPass: String = "",
     /** "both" | "offline" | "online" */
     val scanMode: String = "both",
-    val uploadFull: Boolean = true,
+    /** Opt-in: subir el archivo completo a motores online. Apagado por defecto. */
+    val uploadFull: Boolean = false,
     val realtimeOnline: Boolean = true
 ) {
     val anyEngine: Boolean get() =
