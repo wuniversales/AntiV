@@ -52,11 +52,12 @@ class ClamAvDbDownloader {
             activeCall?.cancel()
         }
 
-        /** v1.4.1: URL http(s) válida con host (para validar la URL alternativa
-         *  antes de guardarla y antes de usarla). */
+        /** URL https válida con host (para validar la URL alternativa antes
+         *  de guardarla y antes de usarla). Solo https: downloadOne ya lo
+         *  exigía, pero la validación aceptaba http y el error salía tarde. */
         fun isValidHttpUrl(u: String): Boolean = runCatching {
             val uri = java.net.URI(u.trim())
-            (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
+            uri.scheme == "https" && !uri.host.isNullOrBlank()
         }.getOrDefault(false)
 
         /**
