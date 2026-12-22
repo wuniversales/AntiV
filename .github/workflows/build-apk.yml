@@ -65,6 +65,9 @@ jobs:
             echo "::notice title=Sin firma::No hay secretos de firma configurados; el APK se generara sin firmar."
           fi
 
+      - name: Tests unitarios
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
+
       - name: Compilar el APK
         run: ./gradlew --no-daemon --stacktrace assembleRelease
 
