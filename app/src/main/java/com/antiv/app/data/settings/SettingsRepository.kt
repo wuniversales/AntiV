@@ -91,8 +91,14 @@ data class AppSettings(
     val securezzPass: String = "",
     /** "both" (por defecto) | "offline" | "online" */
     val scanMode: String = "both",
-    /** Subir el archivo completo si ningún motor tiene el hash (por defecto sí) */
-    val uploadFullFile: Boolean = true,
+    /**
+     * Subir el archivo completo si ningún motor tiene el hash.
+     * Opt-in: APAGADO por defecto (privacidad). Solo se sube si el usuario
+     * lo activa expresamente en Ajustes, tras el aviso de qué se envía y a
+     * qué motores. Quien ya lo tuviera activado a mano conserva su elección
+     * (el valor guardado en DataStore manda sobre este defecto).
+     */
+    val uploadFullFile: Boolean = false,
     /** Consulta en línea al instalar/actualizar una app (tiempo real) */
     val realtimeOnlineCheck: Boolean = true,
     /** Vigilar la carpeta Descargas en busca de APK nuevos */
@@ -462,7 +468,10 @@ class SettingsRepository(private val context: Context) {
             securezzEmail = SecretBox.decrypt(prefs[Keys.securezzEmail] ?: ""),
             securezzPass = SecretBox.decrypt(prefs[Keys.securezzPass] ?: ""),
             scanMode = prefs[Keys.scanMode] ?: "both",
-            uploadFullFile = prefs[Keys.uploadFull] ?: true,
+            // Opt-in: sin valor guardado = apagado. Si el usuario lo activó
+            // expresamente, la clave existe y su elección se respeta; quien
+            // nunca lo tocó deja de subir archivos al actualizar.
+            uploadFullFile = prefs[Keys.uploadFull] ?: false,
             realtimeOnlineCheck = prefs[Keys.rtOnline] ?: true,
             downloadWatch = prefs[Keys.dlWatch] ?: true,
             permissionRiskEnabled = prefs[Keys.permRisk] ?: false,
