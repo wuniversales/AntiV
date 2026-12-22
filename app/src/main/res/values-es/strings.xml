@@ -882,6 +882,10 @@
     <string name="db_info_fmt">%1$s · versión %2$s · creada el %3$s · %4$s firmas en la base</string>
     <string name="db_info_no_header_fmt">%1$s · sin cabecera de versión · archivo de fecha %2$s</string>
     <string name="db_info_date_unknown">fecha desconocida</string>
+    <string name="updates_file_loaded_nofile_fmt">%1$s de %2$s cargadas</string>
+    <string name="db_info_nofile_fmt">versión %1$s · creada el %2$s · %3$s firmas en la base</string>
+    <string name="db_info_nofile_no_header_fmt">sin cabecera de versión · archivo de fecha %1$s</string>
+    <string name="health_db_missing_nofile_fmt">No se ha descargado</string>
     <string name="lan_title">Compartir bases por red local</string>
     <string name="lan_desc">Comparte los archivos originales firmados de ClamAV con tus otros dispositivos AntiV en el mismo Wi-Fi. El receptor verifica la firma de ClamAV, nunca acepta una versión más vieja y nunca confía en el emisor. custom.cvd y las bases reempaquetadas por cdiff no se comparten.</string>
     <string name="lan_enable">Activar compartido local</string>
