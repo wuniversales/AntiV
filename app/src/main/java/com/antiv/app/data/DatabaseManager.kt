@@ -25,6 +25,10 @@ class DatabaseManager(
         )
         return download.fold(
             onSuccess = {
+                // La descarga terminó bien (aunque no hubiera cambios):
+                // este es el único momento en que se mueve la fecha de
+                // última actualización
+                signatureRepository.markUpdated()
                 // v1.3.2: si ningún archivo cambió de verdad (304 o contenido
                 // idéntico al ya descargado) y el motor ya tiene firmas
                 // cargadas, la base no se toca: sin recarga del índice
