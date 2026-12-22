@@ -58,6 +58,9 @@ class UrlFilterRepository(
         /** Una lista sin refrescar durante 7 días se considera caducada. */
         private const val STALE_MS = 7L * 24 * 60 * 60 * 1000
         private const val MAX_RECENT = 20
+
+        /** Tope de descarga de una lista de filtros (oisd big ronda los 10 MB). */
+        private const val MAX_LIST_BYTES = 64L * 1024 * 1024
     }
 
     private val prefs: SharedPreferences =
@@ -74,8 +77,16 @@ class UrlFilterRepository(
     private val listUserAgent =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    /** Descarga una lista con 3 intentos y espera creciente (2 s, 4 s). */
+    /**
+     * Descarga una lista con 3 intentos y espera creciente (2 s, 4 s).
+     * Solo HTTPS: una lista por HTTP podría ser manipulada en tránsito
+     * (incluidas excepciones @@ que desbloquean dominios) y el tamaño se
+     * acota para que una URL personalizada enorme no agote la memoria.
+     */
     private fun fetchList(url: String): String {
+        require(url.startsWith("https://", ignoreCase = true)) {
+            "solo se permiten listas https"
+        }
         var lastError: Exception? = null
         repeat(3) { attempt ->
             try {
@@ -87,7 +98,26 @@ class UrlFilterRepository(
                     if (!response.isSuccessful) {
                         throw java.io.IOException("HTTP ${response.code}")
                     }
-                    val body = response.body?.string().orEmpty()
+                    val responseBody = response.body
+                        ?: throw java.io.IOException("respuesta vacía")
+                    if (responseBody.contentLength() > MAX_LIST_BYTES) {
+                        throw java.io.IOException("lista demasiado grande")
+                    }
+                    val body = responseBody.byteStream().use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_LIST_BYTES) {
+                                throw java.io.IOException("lista demasiado grande")
+                            }
+                            out.write(buffer, 0, n)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
                     if (body.isBlank()) {
                         throw java.io.IOException("respuesta vacía")
                     }
@@ -206,6 +236,10 @@ class UrlFilterRepository(
                     } else {
                         File(filterDir(), UrlFilterParser.fileNameFor(url))
                             .writeText(result.blocked.sorted().joinToString("\n"))
+                        // Excepciones @@: también a disco (antes se perdían
+                        // y los dominios exceptuados se bloqueaban igual)
+                        File(filterDir(), UrlFilterParser.allowFileNameFor(url))
+                            .writeText(result.allowed.sorted().joinToString("\n"))
                         // Fecha por lista (base, pornografia, personalizadas)
                         if (url == adsUrl(settings.urlFilterAdsLevel) && settings.urlFilterAds) baseUpdate = System.currentTimeMillis()
                         else if (url == pornUrl(settings.urlFilterPornLevel) && settings.urlFilterPorn) pornUpdate = System.currentTimeMillis()
@@ -220,12 +254,15 @@ class UrlFilterRepository(
             if (!UrlUpdateSession.isPauseRequested()) UrlUpdateSession.finish()
             // Borra las cachés de listas ya no activas (pornografia apagada o
             // filtros personalizados quitados)
-            val keep = urls.map { UrlFilterParser.fileNameFor(it) }.toSet()
+            val keep = urls.flatMap {
+                listOf(UrlFilterParser.fileNameFor(it), UrlFilterParser.allowFileNameFor(it))
+            }.toSet()
             filterDir().listFiles()?.forEach { f ->
                 if (f.name.endsWith(".txt") && f.name !in keep) f.delete()
             }
             loadFromCache()
             updateWhitelist(settings.urlFilterWhitelist)
+            updateBlacklist(settings.urlFilterBlacklist)
             val count = (blocked.size + allowed.size).toLong()
             val anySuccess = baseUpdate > 0 || pornUpdate > 0 || customUpdate > 0
             if (anySuccess && count > 0) {
@@ -339,6 +376,10 @@ class UrlFilterRepository(
         filterDir().listFiles { f -> f.name.startsWith("filter_") && f.name.endsWith(".txt") }
             ?.forEach { f ->
                 blockedAll.addAll(UrlFilterParser.parsePlainDomains(f.readText()))
+            }
+        filterDir().listFiles { f -> f.name.startsWith("allow_") && f.name.endsWith(".txt") }
+            ?.forEach { f ->
+                allowedAll.addAll(UrlFilterParser.parsePlainDomains(f.readText()))
             }
         blocked = blockedAll
         allowed = allowedAll
