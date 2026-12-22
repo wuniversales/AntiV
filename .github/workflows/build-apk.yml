@@ -106,10 +106,10 @@ jobs:
           rm -f antiv-release.jks release-signing.properties
 
       - name: Publicar release latest
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "Publicando $APK"
-          gh release create v1.4.2 "$APK" --title "AntiV 1.4.2 (versionCode 93)" --latest --notes "AntiV 1.4.2 (versionCode 93). Ronda 2: cortafuegos IPv4/IPv6 por app, indice de hashes en disco de main.cvd, anti-zip-bomb por bytes reales, errores de lectura que ya no salen como limpio, copia de seguridad fiel y arreglos de DNS/nube. Compilacion firmada desde main ($GITHUB_SHA). Incluye: IPv6 en el tunel compartido (cortafuegos + filtro DNS), prioridad de firmas Android al recortar las bases, escaneo de patrones hex por bloques, excepciones @@ de las listas de filtros, validacion del nombre de paquete antes de las ordenes privilegiadas y banner de Android TV. Cambios de comportamiento: subir archivo completo pasa a estar apagado por defecto (con aviso), y aviso al cortar la red con la pantalla apagada."
+          gh release create v1.4.3 "$APK" --title "AntiV 1.4.3 (versionCode 94)" --latest --notes "AntiV 1.4.3 (versionCode 94). Ronda 3: bases transaccionales (descarga a staging, main+daily solo si las dos validan, .bak con vuelta atras y MD5 obligatorio del CVD), firma dsig de ClamAV comprobada con la clave publica oficial tambien desde espejos, aplicador cdiff incremental con caida a descarga completa, version y fecha real de cada base con aviso de caducidad y tarjeta de salud, procedencia online en cada veredicto con recheck en cola, bases extra sin clave (Echap, Amnesty MVT, iRepair Shield y ESET IOC) y compartido por red local entre dispositivos emparejados. Compilacion firmada desde main ($GITHUB_SHA)."
