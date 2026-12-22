@@ -38,10 +38,18 @@ class SignatureRepository(private val context: Context) {
     val metaFlow: StateFlow<Meta> = metaFlowInternal
 
     data class Meta(
+        /** Firmas realmente cargadas en el índice (tras topes y expulsiones). */
         val signatures: Int = 0,
+        /** Firmas válidas leídas en las bases (antes de los topes de memoria). */
+        val signaturesSeen: Int = 0,
+        /** Cargadas netas atribuidas a cada base. */
         val mainSigs: Int = 0,
         val dailySigs: Int = 0,
         val customSigs: Int = 0,
+        /** Leídas en cada base. */
+        val mainSeen: Int = 0,
+        val dailySeen: Int = 0,
+        val customSeen: Int = 0,
         val lastUpdateAt: Long = 0
     )
 
@@ -79,15 +87,28 @@ class SignatureRepository(private val context: Context) {
     private suspend fun loadInternal(): SignatureIndex? = loadMutex.withLock {
         val builder = SignatureIndex.Builder(SignatureIndex.LoadLimits())
         // 1) daily.cvd completa (recent threats), 2) custom.cvd completa, 3) main.cvd (recortada por los límites)
+        // Neto cargado por base = crecimiento del índice durante su parseo
+        // (las expulsiones de firmas Win por firmas Android cuentan como
+        // sustitución: el total no crece, pero la cobertura útil sí).
         var daily = 0; var main = 0; var custom = 0
+        var dailySeen = 0; var mainSeen = 0; var customSeen = 0
         if (dailyFile().exists()) {
-            CvdParser.parse(dailyFile(), "daily.cvd", builder)?.let { daily = it.signatures }
+            val before = builder.currentSize
+            CvdParser.parse(dailyFile(), "daily.cvd", builder)?.let {
+                dailySeen = it.signatures; daily = builder.currentSize - before
+            }
         }
         if (customFile().exists()) {
-            CvdParser.parse(customFile(), "custom.cvd", builder)?.let { custom = it.signatures }
+            val before = builder.currentSize
+            CvdParser.parse(customFile(), "custom.cvd", builder)?.let {
+                customSeen = it.signatures; custom = builder.currentSize - before
+            }
         }
         if (mainFile().exists()) {
-            CvdParser.parse(mainFile(), "main.cvd", builder)?.let { main = it.signatures }
+            val before = builder.currentSize
+            CvdParser.parse(mainFile(), "main.cvd", builder)?.let {
+                mainSeen = it.signatures; main = builder.currentSize - before
+            }
         }
         val index = builder.build()
         if (index.isEmpty) {
@@ -95,7 +116,7 @@ class SignatureRepository(private val context: Context) {
             return@withLock null
         }
         cached = index
-        saveMeta(index.size, main, daily, custom)
+        saveMeta(index.size, builder.seenSignatures, main, daily, custom, mainSeen, dailySeen, customSeen)
         index
     }
 
@@ -109,20 +130,43 @@ class SignatureRepository(private val context: Context) {
 
     private fun readMeta(): Meta = Meta(
         signatures = prefs.getInt("signatures", 0),
-        mainSigs = prefs.getInt("main_sigs", 0),
-        dailySigs = prefs.getInt("daily_sigs", 0),
-        customSigs = prefs.getInt("custom_sigs", 0),
+        signaturesSeen = prefs.getInt("signatures_seen", 0),
+        // Claves nuevas: las antiguas (main_sigs…) contaban líneas leídas,
+        // no cargadas; no se mezclan para no inflar la cifra tras actualizar.
+        mainSigs = prefs.getInt("main_loaded", 0),
+        dailySigs = prefs.getInt("daily_loaded", 0),
+        customSigs = prefs.getInt("custom_loaded", 0),
+        mainSeen = prefs.getInt("main_seen", 0),
+        dailySeen = prefs.getInt("daily_seen", 0),
+        customSeen = prefs.getInt("custom_seen", 0),
         lastUpdateAt = prefs.getLong("last_update_at", 0)
     )
 
-    private fun saveMeta(total: Int, main: Int, daily: Int, custom: Int) {
+    private fun saveMeta(
+        total: Int, totalSeen: Int,
+        main: Int, daily: Int, custom: Int,
+        mainSeen: Int, dailySeen: Int, customSeen: Int
+    ) {
+        // OJO: cargar el índice NO es actualizar las bases. Antes saveMeta
+        // ponía last_update_at = ahora en cada carga, así que la fecha de
+        // "última actualización" mentía y la descarga programada podía
+        // saltarse por "bases al día" solo por haber abierto la app.
         prefs.edit()
             .putInt("signatures", total)
-            .putInt("main_sigs", main)
-            .putInt("daily_sigs", daily)
-            .putInt("custom_sigs", custom)
-            .putLong("last_update_at", System.currentTimeMillis())
+            .putInt("signatures_seen", totalSeen)
+            .putInt("main_loaded", main)
+            .putInt("daily_loaded", daily)
+            .putInt("custom_loaded", custom)
+            .putInt("main_seen", mainSeen)
+            .putInt("daily_seen", dailySeen)
+            .putInt("custom_seen", customSeen)
             .apply()
+        metaFlowInternal.value = readMeta()
+    }
+
+    /** Marca una descarga de bases completada con éxito (solo entonces). */
+    fun markUpdated() {
+        prefs.edit().putLong("last_update_at", System.currentTimeMillis()).apply()
         metaFlowInternal.value = readMeta()
     }
 }
