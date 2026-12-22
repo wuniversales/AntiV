@@ -546,7 +546,7 @@ object ScanSession {
                                         severity = detection.severity.name,
                                         detectedAt = System.currentTimeMillis(),
                                         verdictAt = detection.provenance?.atMs ?: 0,
-                                        verdictSource = detection.provenance?.source?.name ?: 
+                                        verdictSource = detection.provenance?.source?.name ?: ""
                                     )
                                 )
                             }
@@ -675,7 +675,7 @@ object ScanSession {
                                         severity = detection.severity.name,
                                         detectedAt = System.currentTimeMillis(),
                                         verdictAt = detection.provenance?.atMs ?: 0,
-                                        verdictSource = detection.provenance?.source?.name ?: 
+                                        verdictSource = detection.provenance?.source?.name ?: ""
                                     )
                                 )
                             }
