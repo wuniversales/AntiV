@@ -356,7 +356,9 @@ class CloudScanner(
     suspend fun check(sha256: String, file: File?, hashOnly: Boolean, isCancelled: () -> Boolean): Result? {
         val notes = ArrayList<OnlineNote>()
         val engineOutcomes = ArrayList<EngineOutcome>()
-        cache.get(sha256)?.let { (eng, v) ->
+        // RONDA 2: un NotFound cacheado no debe impedir recoger el
+        // veredicto de una muestra ya subida
+        cache.get(sha256)?.takeUnless { it.second == HashVerdict.NotFound && cache.wasUploaded(sha256) }?.let { (eng, v) ->
             val cachedName = displayName(eng)
             when (v) {
                 is HashVerdict.Malicious ->
@@ -374,6 +376,8 @@ class CloudScanner(
         }
         var answered = false
         var vtNotFound = false
+        var anyNotFound = false
+        var anyFailure = false
 
         suspend fun step(slot: Slot, enabled: Boolean, query: () -> HashVerdict): Result? {
             if (!enabled || answered) return null
@@ -398,15 +402,18 @@ class CloudScanner(
                     return Result(null, null, true, false, notes, engineOutcomes.toList())
                 }
                 HashVerdict.NotFound -> {
+                    anyNotFound = true
                     engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.NOT_FOUND)
                     if (slot.id == EngineIds.VIRUSTOTAL) vtNotFound = true
                 }
                 HashVerdict.RateLimited -> {
+                    anyFailure = true
                     engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.RATE_LIMITED)
                     // por minuto: pausa corta; el diario se detecta por contador
                     cache.exhaust(slot.id, if (slot.minGapMs >= 10_000) 60_000L else CloudCache.HOUR)
                 }
                 is HashVerdict.Failed -> {
+                    anyFailure = true
                     engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.FAILED, v.reason)
                     if (v.reason == "credenciales-invalidas") cache.exhaust(slot.id, CloudCache.HOUR)
                 }
@@ -443,8 +450,10 @@ class CloudScanner(
         step(Slot(EngineIds.MALWAREBAZAAR, "MalwareBazaar", 0, 1_000), mb != null) { mb!!.check(sha256) }?.let { return it }
 
         if (isCancelled()) return null
-        // Nadie lo conoce: reputación desconocida. Subida del archivo a VirusTotal si procede.
-        cache.put(sha256, "", HashVerdict.NotFound)
+        // Nadie lo conoce: reputación desconocida. RONDA 2: solo se
+        // cachea NotFound si algún motor respondió eso y ninguno falló;
+        // «no se pudo preguntar» no es «no encontrado» durante 6 h.
+        if (anyNotFound && !anyFailure) cache.put(sha256, "", HashVerdict.NotFound)
         // v1.4.1: motores sin clave que SUBEN el archivo y devuelven veredicto
         // (Jotti, Dr.Web, ClamAV online, SecureZZ). Cualquier tipo de archivo
         // (también personal si el usuario los activó). Si el archivo supera el

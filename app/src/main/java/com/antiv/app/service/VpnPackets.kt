@@ -85,10 +85,17 @@ object VpnPackets {
     fun isGlobalUnicastV6(ip: ByteArray): Boolean =
         ip.size == 16 && (ip[0].toInt() and 0xE0) == 0x20
 
-    /** Clave de flujo única para IPv4 e IPv6 (puerto origen + destino + puerto destino). */
-    fun flowKey(sport: Int, dst: ByteArray, dport: Int): String {
-        val sb = StringBuilder(dst.size * 2 + 12)
+    /**
+     * Clave de flujo única para IPv4 e IPv6. RONDA 2: incluye la IP de
+     * origen; sin ella, dos orígenes/UIDs con el mismo puerto efímero y
+     * destino colisionaban y el segundo heredaba el veredicto del primero.
+     */
+    fun flowKey(sport: Int, src: ByteArray, dst: ByteArray, dport: Int): String {
+        val sb = StringBuilder((src.size + dst.size) * 2 + 14)
         sb.append(sport).append(':')
+        for (b in src) sb.append(Character.forDigit((b.toInt() shr 4) and 0xF, 16))
+            .append(Character.forDigit(b.toInt() and 0xF, 16))
+        sb.append(':')
         for (b in dst) sb.append(Character.forDigit((b.toInt() shr 4) and 0xF, 16))
             .append(Character.forDigit(b.toInt() and 0xF, 16))
         sb.append(':').append(dport)

@@ -82,9 +82,10 @@ class CvdParserTest {
         // (target 12 = Java, con comodín *) se ignoran; el OFFSET 25165824
         // ya no se convierte en un "patrón" de bytes arbitrarios (aunque la
         // firma AnySig y la OffsetSig comparten el mismo hex real)
-        assertEquals(2, index.patterns.size)
+        // RONDA 2: la de offset concreto ya no entra (antes se cargaba
+        // como «en cualquier posición») y los bytes duplicados se deduplican
+        assertEquals(1, index.patterns.size)
         assertEquals("Win.Test.AnySig-1", index.patterns[0].name)
-        assertEquals("Win.Test.OffsetSig-2", index.patterns[1].name)
         assertTrue(index.patterns[0].bytes.contentEquals("Hello Android".toByteArray(Charsets.US_ASCII)))
     }
 

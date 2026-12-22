@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 import com.antiv.app.R
@@ -66,7 +68,7 @@ class DetectionActionReceiver : BroadcastReceiver() {
             } else {
                 msg + " · " + context.getString(R.string.notif_delete_failed_fmt, files.size - deleted)
             }
-            Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+            toast(context, text)
         }
         cancelDetections(context)
     }
@@ -83,11 +85,7 @@ class DetectionActionReceiver : BroadcastReceiver() {
             }
         }
         if (packages.isNotEmpty()) {
-            Toast.makeText(
-                context,
-                context.getString(R.string.notif_uninstall_hint),
-                Toast.LENGTH_LONG
-            ).show()
+            toast(context, context.getString(R.string.notif_uninstall_hint))
         }
         cancelDetections(context)
     }
@@ -107,13 +105,17 @@ class DetectionActionReceiver : BroadcastReceiver() {
             }
         }
         if (trusted > 0) {
-            Toast.makeText(
-                context,
-                context.resources.getQuantityString(R.plurals.notif_whitelisted, trusted, trusted),
-                Toast.LENGTH_LONG
-            ).show()
+            toast(context, context.resources.getQuantityString(R.plurals.notif_whitelisted, trusted, trusted))
         }
         cancelDetections(context)
+    }
+
+    /** RONDA 2: Toast desde hilo sin Looper lanzaba excepción y la
+     *  notificación nunca se cancelaba. Siempre en el hilo principal. */
+    private fun toast(context: Context, text: String) {
+        Handler(Looper.getMainLooper()).post {
+            runCatching { Toast.makeText(context, text, Toast.LENGTH_LONG).show() }
+        }
     }
 
     private fun cancelDetections(context: Context) {

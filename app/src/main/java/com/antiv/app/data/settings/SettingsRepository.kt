@@ -203,8 +203,7 @@ class SettingsRepository(private val context: Context) {
         BackupKey("auto_scan_enabled", "boolean", false),
         BackupKey("scan_on_boot", "boolean", false),
         BackupKey("boot_start", "boolean", false),
-        BackupKey("persistent_notification", "boolean", true),
-        BackupKey("persistent_notification_icon", "boolean", false),
+        BackupKey("persistent_notification", "boolean", false),
         BackupKey("scan_on_charge_enabled", "boolean", false),
         BackupKey("url_filter_mode", "string", false),
         BackupKey("url_filter_porn", "boolean", false),
@@ -212,6 +211,8 @@ class SettingsRepository(private val context: Context) {
         BackupKey("url_filter_whitelist", "stringSet", false),
         BackupKey("url_filter_blacklist", "stringSet", false),
         BackupKey("url_filter_ads", "boolean", false),
+        BackupKey("url_filter_ads_level", "string", false),
+        BackupKey("url_filter_porn_level", "string", false),
         BackupKey("url_doh_endpoint", "string", false),
         BackupKey("url_dns_server_type", "string", false),
         BackupKey("url_dot_endpoint", "string", false),
@@ -222,7 +223,9 @@ class SettingsRepository(private val context: Context) {
         BackupKey("firewall_lan", "boolean", false),
         BackupKey("firewall_lan_pick", "boolean", false),
         BackupKey("firewall_server_control", "boolean", false),
-        BackupKey("firewall_tether", "boolean", true),
+        BackupKey("firewall_tether", "boolean", false),
+        BackupKey("firewall_bt_pick", "boolean", false),
+        BackupKey("firewall_loc_pick", "boolean", false),
         BackupKey("firewall_rules", "stringSet", false),
         BackupKey("history_max_entries", "int", false),
         BackupKey("history_expiry_days", "int", false),
@@ -243,12 +246,44 @@ class SettingsRepository(private val context: Context) {
         BackupKey("malwarebazaar_key", "string", true),
         BackupKey("safebrowsing_key", "string", true),
         BackupKey("safebrowsing_enabled", "boolean", false),
+        // RONDA 2: faltaban los motores sin clave; NordVPN viene ON por
+        // defecto y al restaurar volvía a enviar hashes sin avisar
+        BackupKey("nordvpn_enabled", "boolean", false),
+        BackupKey("jotti_enabled", "boolean", false),
+        BackupKey("drweb_enabled", "boolean", false),
+        BackupKey("clamavonline_enabled", "boolean", false),
+        BackupKey("securezz_enabled", "boolean", false),
+        BackupKey("securezz_email", "string", true),
+        BackupKey("securezz_pass", "string", true),
         BackupKey("scan_mode", "string", false),
         BackupKey("upload_full_file", "boolean", false),
         BackupKey("realtime_online_check", "boolean", false),
         BackupKey("download_watch", "boolean", false),
         BackupKey("permission_risk", "boolean", false),
     )
+
+    private fun backupDefault(k: BackupKey): Any = when (k.name) {
+        "realtime_enabled", "boot_start", "persistent_notification",
+        "url_filter_ads", "firewall_tether", "clamav_enabled",
+        "nordvpn_enabled", "realtime_online_check", "download_watch" -> true
+        "theme_mode", "language" -> "SYSTEM"
+        "app_lock_mode" -> "task"
+        "scan_mode" -> "both"
+        "url_filter_mode", "firewall_mode", "firewall_technique" -> "auto"
+        "url_filter_ads_level", "url_filter_porn_level" -> "light"
+        "url_dns_server_type" -> "system"
+        "firewall_policy" -> "allow"
+        "scheduled_scan_hour" -> 9
+        "db_update_interval_hours" -> 24
+        "scheduled_scan_days" -> org.json.JSONArray(listOf("1"))
+        else -> when (k.kind) {
+            "boolean" -> false
+            "int" -> 0
+            "long" -> 0L
+            "stringSet" -> org.json.JSONArray()
+            else -> ""
+        }
+    }
 
     /** JSON con todos los ajustes exportables; las claves API van EN CLARO (se cifra el archivo después). */
     suspend fun exportBackupJson(): String {
@@ -265,7 +300,10 @@ class SettingsRepository(private val context: Context) {
                     ?.let { org.json.JSONArray(it.toList()) }
                 else -> null
             }
-            if (v != null) values.put(k.name, v)
+            // RONDA 2: exportar el valor EFECTIVO (con defecto si la clave
+            // no existe). Antes importar era fusionar: un upload_full_file
+            // activado en destino sobrevivía a una copia con el defecto off.
+            values.put(k.name, v ?: backupDefault(k))
         }
         return org.json.JSONObject()
             .put("app", "AntiV")
@@ -301,7 +339,13 @@ class SettingsRepository(private val context: Context) {
                                 if (k.secret) SecretBox.encrypt(raw) else raw
                         }
                         "boolean" -> prefs[booleanPreferencesKey(k.name)] = values.getBoolean(k.name)
-                        "int" -> prefs[intPreferencesKey(k.name)] = values.getInt(k.name)
+                        "int" -> prefs[intPreferencesKey(k.name)] = when (k.name) {
+                            "scheduled_scan_hour" -> values.getInt(k.name).coerceIn(0, 23)
+                            "scheduled_scan_minute" -> values.getInt(k.name).coerceIn(0, 59)
+                            "db_update_interval_hours" ->
+                                values.getInt(k.name).takeIf { it in setOf(0, 3, 6, 12, 24, 72, 168) } ?: 24
+                            else -> values.getInt(k.name).coerceAtLeast(0)
+                        }
                         "long" -> prefs[longPreferencesKey(k.name)] = values.getLong(k.name)
                         "stringSet" -> {
                             val a = values.getJSONArray(k.name)

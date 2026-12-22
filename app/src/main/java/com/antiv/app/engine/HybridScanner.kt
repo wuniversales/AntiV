@@ -125,22 +125,32 @@ class HybridScanner(
         }
 
         // Motor local: hashes + firmas (incluye los split APK)
+        var localError: String? = null
         if (hasLocal) {
             val analyzer = ApkAnalyzer(index!!)
             val hits = ArrayList<ApkAnalyzer.RawHit>()
             for (apkPath in target.apkPaths) {
                 if (isCancelled()) return@withContext null
-                analyzer.scanApk(
+                // RONDA 2: el Outcome se miraba nunca; un error de lectura
+                // salía como «limpio». Ahora se propaga.
+                val outcome = analyzer.scanApk(
                     apkPath, isCancelled,
                     if (target.hashOnly) PERSONAL_MAX_UNCOMPRESSED else Long.MAX_VALUE
                 ) { hit -> hits += hit }
+                if (outcome.error != null && outcome.error != "cancelled" && localError == null) {
+                    localError = outcome.error
+                }
             }
             collect(hits.distinctBy { it.signature }, EngineIds.CLAMAV)
             val localDets = detections.filter { it.engine == EngineIds.CLAMAV }
             engineResults += EngineOutcome(
                 "ClamAV",
-                if (localDets.isNotEmpty()) EngineOutcome.Kind.DETECTED else EngineOutcome.Kind.CLEAN,
-                localDets.firstOrNull()?.signature ?: ""
+                when {
+                    localDets.isNotEmpty() -> EngineOutcome.Kind.DETECTED
+                    localError != null -> EngineOutcome.Kind.FAILED
+                    else -> EngineOutcome.Kind.CLEAN
+                },
+                localDets.firstOrNull()?.signature ?: (localError ?: "")
             )
         }
         if (isCancelled()) return@withContext null
@@ -166,9 +176,11 @@ class HybridScanner(
             unknown = r.reputationUnknown
         }
         // Sin motor local ni respuesta de la nube (p. ej. app del sistema en modo online): no analizada
-        val notScanned = !hasLocal && !cloudAsked && detections.isEmpty()
+        val notScanned = detections.isEmpty() &&
+            ((!hasLocal && !cloudAsked) || (localError != null && !cloudAsked))
         ScanItemResult(
-            target, sha256, detections, null, notes,
+            target, sha256, detections,
+            if (detections.isEmpty()) localError else null, notes,
             reputationUnknown = unknown && detections.isEmpty(),
             notScanned = notScanned,
             risk = PermissionRiskAnalyzer.assess(target),

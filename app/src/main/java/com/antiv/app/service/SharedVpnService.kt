@@ -305,7 +305,10 @@ class SharedVpnService : VpnService() {
     }
 
     private fun isBlocked(uid: Int): Boolean {
-        if (uid < 0 || uid == Process.myUid()) return false
+        if (uid == Process.myUid()) return false
+        // RONDA 2: UID desconocido (-1) era fail-open incluso con política
+        // «bloquear todo» o pantalla apagada. En esos modos, fail-closed.
+        if (uid < 0) return policyBlockAll || (screenOffBlocking && screenOff)
         return uidBlocked.getOrPut(uid) {
             val repo = ServiceLocator.firewallRepository
             FirewallRepository.isOutboundBlocked(
@@ -474,6 +477,10 @@ class SharedVpnService : VpnService() {
         if (len < 8) return
         val payloadLen = len - 8
         if (isDnsIp(sIp) && dport == 53) {
+            // RONDA 2: una app bloqueada también pierde el DNS interno
+            // (antes podía exfiltrar por subdominios y recibir TXT)
+            val dnsUid = ownerUid(17, cIp, sport, sIp, dport)
+            if (isBlocked(dnsUid)) { countDrop(total); return }
             val q = p.copyOfRange(ihl + 8, ihl + 8 + payloadLen)
             val eng = engine ?: return
             val dnsIp = sIp
@@ -486,7 +493,7 @@ class SharedVpnService : VpnService() {
             return
         }
         if (!isForwardable(sIp)) return // multicast / broadcast / loopback / no global
-        val key = VpnPackets.flowKey(sport, sIp, dport)
+        val key = VpnPackets.flowKey(sport, cIp, sIp, dport)
         var f = udp[key]
         if (f == null) {
             val uid = ownerUid(17, cIp, sport, sIp, dport)
@@ -551,7 +558,7 @@ class SharedVpnService : VpnService() {
         val win = u16(p, ihl + 14)
         if (dataOff < 20 || total < ihl + dataOff) return
         val payloadLen = total - ihl - dataOff
-        val key = VpnPackets.flowKey(sport, sIp, dport)
+        val key = VpnPackets.flowKey(sport, cIp, sIp, dport)
         val syn = flags and 0x02 != 0
         val ackF = flags and 0x10 != 0
         val rst = flags and 0x04 != 0

@@ -43,6 +43,7 @@ class DownloadScanWorker(appContext: Context, params: WorkerParameters) :
             return Result.success()
         }
         var scanned = 0
+        val batchKeys = ArrayList<String>()
         val batch = ArrayList<AppTarget>()
         for (f in files) {
             if (scanned >= MAX_PER_RUN) break // el resto queda para la siguiente pasada
@@ -56,8 +57,10 @@ class DownloadScanWorker(appContext: Context, params: WorkerParameters) :
             val isApk = name.endsWith(".apk", ignoreCase = true)
             val limit = if (isApk) MAX_APK_BYTES else MAX_FILE_BYTES
             if (f.length() > limit) { seen += k; continue } // demasiado grande: se omite y no se reintenta
-            seen += k
+            // RONDA 2: no marcar visto antes de escanear; si el escaneo
+            // falla, el archivo se reintenta en la siguiente pasada
             scanned++
+            batchKeys += k
             batch += AppTarget(
                 packageName = "",
                 label = name,
@@ -67,7 +70,8 @@ class DownloadScanWorker(appContext: Context, params: WorkerParameters) :
         }
         // v1.4.1: todos los archivos nuevos de la pasada en UN solo escaneo/informe
         if (batch.isNotEmpty()) {
-            runCatching { ServiceLocator.scanController.runRealtimeScan(batch) }
+            val ok = runCatching { ServiceLocator.scanController.runRealtimeScan(batch) }.isSuccess
+            if (ok) seen.addAll(batchKeys)
         }
         prefs.edit()
             .putString("seen2", seen.toList().takeLast(MAX_SEEN).joinToString("\n"))

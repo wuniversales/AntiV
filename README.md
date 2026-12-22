@@ -2,13 +2,26 @@
 
 AntiV es un antivirus de código abierto para Android (móvil y TV) que analiza las
 apps instaladas usando las **bases de firmas oficiales de ClamAV** (`main.cvd` y
-`daily.cvd`), con motores en línea opcionales (Koodous y VirusTotal). Todo funciona
-en el dispositivo: el único tráfico de red es la descarga de bases y las consultas
-opcionales de hashes.
+`daily.cvd`), con cortafuegos por app, filtro DNS/URL y motores en línea
+opcionales (NordVPN por hash activado por defecto; Koodous, VirusTotal y otros
+con clave propia; Jotti, Dr.Web, ClamAV online y SecureZZ sin clave). El análisis
+local funciona en el dispositivo; el tráfico de red es la descarga de bases y
+listas, las consultas opcionales de hashes y, solo si el usuario lo activa
+expresamente (opt-in, apagado por defecto), la subida del archivo completo a
+los motores online activados.
 
 **Descarga**: APK firmada en [Releases](https://github.com/wuniversales/AntiV/releases).
 
-**Estado**: v1.3.41 (versionCode 91, build de pruebas "1.4.1-test b91"). Presentación del listado de apps del
+**Estado**: v1.4.1 (versionCode 92). **Índice híbrido de firmas**: todas las
+firmas hash de `main.cvd` quedan consultables en un índice binario en disco
+(almacenamiento interno, generado una vez por versión de main, búsqueda
+binaria con mmap + filtro Bloom de ~1,5 MB); `daily.cvd` sigue completa en
+memoria y se actualiza a diario sin reconstruir nada. Patrones hex y firmas
+lógicas siguen en memoria con topes priorizados. Si el índice en disco no se
+puede generar, se vuelve al modo en memoria recortado. Nota: desde v1.4.0 los chips por app
+«Entrantes», «Salientes» y «Excluir del cortafuegos» ya no existen en la
+interfaz y sus valores guardados se descartan al leer (el control de entrantes
+vive ahora en «Servidor» y el de red local en «Red local»). Presentación del listado de apps del
 cortafuegos: cada aplicación va ahora en una **tarjeta separada** con borde
 redondeado y fondo alterno (fila par más clara, impar más oscura), para que
 se distinga de un vistazo qué interruptores/chips pertenecen a cada app
