@@ -36,6 +36,15 @@ enum class LanguageOption(val code: String?) {
     }
 }
 
+/** Opciones de una base extra, las mismas que ClamAV: activar,
+ *  frecuencia, solo Wi-Fi y solo cargando. Desactivada por defecto. */
+data class ExtraDbSettings(
+    val enabled: Boolean = false,
+    val intervalHours: Int = 24,
+    val wifiOnly: Boolean = false,
+    val chargingOnly: Boolean = false
+)
+
 /**
  * Ajustes de AntiV, persistidos en DataStore.
  *
@@ -67,6 +76,12 @@ data class AppSettings(
     // FIX v1.1.14: actualizaciones automáticas solo en Wi-Fi (apagado por defecto)
     val dbUpdateOnlyWifi: Boolean = false,
     val customDbUrl: String = "",
+    /** Compartir bases originales firmadas entre dispositivos por LAN (opt-in). */
+    val lanShareEnabled: Boolean = false,
+    val echapDb: ExtraDbSettings = ExtraDbSettings(),
+    val amnestyDb: ExtraDbSettings = ExtraDbSettings(),
+    val irepairDb: ExtraDbSettings = ExtraDbSettings(),
+    val esetDb: ExtraDbSettings = ExtraDbSettings(),
     val koodousEnabled: Boolean = false,
     val koodousToken: String = "",
     val virusTotalEnabled: Boolean = false,
@@ -234,6 +249,22 @@ class SettingsRepository(private val context: Context) {
         BackupKey("db_update_charging_only", "boolean", false),
         BackupKey("db_update_wifi_only", "boolean", false),
         BackupKey("custom_db_url", "string", false),
+        BackupKey("extra_echap_enabled", "boolean", false),
+        BackupKey("extra_echap_interval_hours", "int", false),
+        BackupKey("extra_echap_wifi_only", "boolean", false),
+        BackupKey("extra_echap_charging_only", "boolean", false),
+        BackupKey("extra_amnesty_enabled", "boolean", false),
+        BackupKey("extra_amnesty_interval_hours", "int", false),
+        BackupKey("extra_amnesty_wifi_only", "boolean", false),
+        BackupKey("extra_amnesty_charging_only", "boolean", false),
+        BackupKey("extra_irepair_enabled", "boolean", false),
+        BackupKey("extra_irepair_interval_hours", "int", false),
+        BackupKey("extra_irepair_wifi_only", "boolean", false),
+        BackupKey("extra_irepair_charging_only", "boolean", false),
+        BackupKey("extra_eset_enabled", "boolean", false),
+        BackupKey("extra_eset_interval_hours", "int", false),
+        BackupKey("extra_eset_wifi_only", "boolean", false),
+        BackupKey("extra_eset_charging_only", "boolean", false),
         BackupKey("koodous_enabled", "boolean", false),
         BackupKey("koodous_token", "string", true),
         BackupKey("virustotal_enabled", "boolean", false),
@@ -274,7 +305,9 @@ class SettingsRepository(private val context: Context) {
         "url_dns_server_type" -> "system"
         "firewall_policy" -> "allow"
         "scheduled_scan_hour" -> 9
-        "db_update_interval_hours" -> 24
+        "db_update_interval_hours", "extra_echap_interval_hours",
+        "extra_amnesty_interval_hours", "extra_irepair_interval_hours",
+        "extra_eset_interval_hours" -> 24
         "scheduled_scan_days" -> org.json.JSONArray(listOf("1"))
         else -> when (k.kind) {
             "boolean" -> false
@@ -429,6 +462,11 @@ class SettingsRepository(private val context: Context) {
         val dbChargingOnly = booleanPreferencesKey("db_update_charging_only")
         val dbWifiOnly = booleanPreferencesKey("db_update_wifi_only")
         val customDbUrl = stringPreferencesKey("custom_db_url")
+        val lanShareEnabled = booleanPreferencesKey("lan_share_enabled")
+        fun extraEnabled(id: String) = booleanPreferencesKey("extra_${id}_enabled")
+        fun extraInterval(id: String) = intPreferencesKey("extra_${id}_interval_hours")
+        fun extraWifi(id: String) = booleanPreferencesKey("extra_${id}_wifi_only")
+        fun extraCharging(id: String) = booleanPreferencesKey("extra_${id}_charging_only")
         val koodousEnabled = booleanPreferencesKey("koodous_enabled")
         val koodousToken = stringPreferencesKey("koodous_token")
         val vtEnabled = booleanPreferencesKey("virustotal_enabled")
@@ -466,6 +504,12 @@ class SettingsRepository(private val context: Context) {
      */
     val settings: Flow<AppSettings> by lazy {
         context.antivDataStore.data.map { prefs ->
+        fun extraDb(id: String) = ExtraDbSettings(
+            enabled = prefs[Keys.extraEnabled(id)] ?: false,
+            intervalHours = prefs[Keys.extraInterval(id)] ?: 24,
+            wifiOnly = prefs[Keys.extraWifi(id)] ?: false,
+            chargingOnly = prefs[Keys.extraCharging(id)] ?: false
+        )
         AppSettings(
             themeMode = prefs[Keys.theme]?.let { mode ->
                 runCatching { ThemeMode.valueOf(mode) }.getOrNull()
@@ -492,6 +536,11 @@ class SettingsRepository(private val context: Context) {
             dbUpdateOnlyCharging = prefs[Keys.dbChargingOnly] ?: false,
             dbUpdateOnlyWifi = prefs[Keys.dbWifiOnly] ?: false,
             customDbUrl = prefs[Keys.customDbUrl] ?: "",
+            lanShareEnabled = prefs[Keys.lanShareEnabled] ?: false,
+            echapDb = extraDb("echap"),
+            amnestyDb = extraDb("amnesty"),
+            irepairDb = extraDb("irepair"),
+            esetDb = extraDb("eset"),
             koodousEnabled = prefs[Keys.koodousEnabled] ?: false,
             koodousToken = SecretBox.decrypt(prefs[Keys.koodousToken] ?: ""),
             virusTotalEnabled = prefs[Keys.vtEnabled] ?: false,
@@ -624,6 +673,17 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setUrlFilterEnabled(enabled: Boolean) =
         context.antivDataStore.edit { it[Keys.urlFilterEnabled] = enabled }
+
+    suspend fun setLanShareEnabled(enabled: Boolean) =
+        context.antivDataStore.edit { it[Keys.lanShareEnabled] = enabled }
+
+    suspend fun setExtraDb(id: String, value: ExtraDbSettings) =
+        context.antivDataStore.edit {
+            it[Keys.extraEnabled(id)] = value.enabled
+            it[Keys.extraInterval(id)] = value.intervalHours
+            it[Keys.extraWifi(id)] = value.wifiOnly
+            it[Keys.extraCharging(id)] = value.chargingOnly
+        }
 
     suspend fun setUrlFilterAdsLevel(level: String) =
         context.antivDataStore.edit { it[Keys.urlFilterAdsLevel] = level }

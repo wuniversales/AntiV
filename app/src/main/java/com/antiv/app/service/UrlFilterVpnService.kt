@@ -187,13 +187,16 @@ class UrlFilterVpnService : VpnService() {
             return null
         }
         val vpn = try {
-            Builder()
+            val builder = Builder()
                 .setSession(getString(R.string.url_filter_notif_title))
                 .setMtu(1500)
                 .addAddress(VPN_ADDRESS, 32)
                 .addDnsServer(VPN_DNS)
                 .addRoute(VPN_DNS, 32)
-                .establish()
+            // RONDA 3: AntiV fuera de su propio filtro (un DoH por
+            // hostname podía resolverse a través del filtro: recursión)
+            runCatching { builder.addDisallowedApplication(packageName) }
+            builder.establish()
         } catch (_: Throwable) {
             null
         }

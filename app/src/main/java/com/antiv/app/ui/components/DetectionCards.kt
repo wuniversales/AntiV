@@ -139,6 +139,22 @@ fun DetectionCard(items: List<DetectionEntity>) {
                         modifier = Modifier.weight(1f)
                     )
                 }
+                // Procedencia del veredicto online (motor en el chip de
+                // arriba; aquí fecha y caché/consulta nueva). Las
+                // detecciones locales o anteriores a la migración no la
+                // tienen (verdictAt = 0) y no muestran línea.
+                if (detection.verdictAt > 0) {
+                    Text(
+                        verdictProvenanceText(
+                            detection.verdictAt,
+                            com.antiv.app.engine.VerdictSource.parse(detection.verdictSource),
+                            pending = false
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 12.dp)
+                    )
+                }
             }
             Text(
                 stringResource(R.string.history_hash_label) + ": " + first.sha256.take(24) + "…",

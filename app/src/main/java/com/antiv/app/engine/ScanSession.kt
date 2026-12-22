@@ -466,7 +466,9 @@ object ScanSession {
                             sha256 = d.sha256,
                             engine = d.engine,
                             signature = d.signature,
-                            severity = d.severity
+                            severity = d.severity,
+                            verdictAt = d.verdictAt,
+                            verdictSource = d.verdictSource
                         )
                     }
                 }
@@ -542,7 +544,9 @@ object ScanSession {
                                         engine = detection.engine,
                                         signature = detection.signature,
                                         severity = detection.severity.name,
-                                        detectedAt = System.currentTimeMillis()
+                                        detectedAt = System.currentTimeMillis(),
+                                        verdictAt = detection.provenance?.atMs ?: 0,
+                                        verdictSource = detection.provenance?.source?.name ?: 
                                     )
                                 )
                             }
@@ -669,7 +673,9 @@ object ScanSession {
                                         engine = detection.engine,
                                         signature = detection.signature,
                                         severity = detection.severity.name,
-                                        detectedAt = System.currentTimeMillis()
+                                        detectedAt = System.currentTimeMillis(),
+                                        verdictAt = detection.provenance?.atMs ?: 0,
+                                        verdictSource = detection.provenance?.source?.name ?: 
                                     )
                                 )
                             }

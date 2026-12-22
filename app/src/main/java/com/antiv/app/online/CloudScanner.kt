@@ -7,6 +7,8 @@ import com.antiv.app.engine.OnlineConfig
 import com.antiv.app.engine.EngineOutcome
 import com.antiv.app.engine.OnlineNote
 import com.antiv.app.engine.Severity
+import com.antiv.app.engine.VerdictProvenance
+import com.antiv.app.engine.VerdictSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -205,37 +207,55 @@ class MalwareBazaarClient(private val authKey: String) {
     }
 }
 
-/** Caché por hash y contadores diarios por motor (SharedPreferences "antiv_cloud"). */
+/**
+ * Caché por hash, contadores diarios por motor y registro de subidas en
+ * cola pendientes de re-consulta (SharedPreferences "antiv_cloud").
+ */
 class CloudCache(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("antiv_cloud", Context.MODE_PRIVATE)
+    val appContext: Context = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("antiv_cloud", Context.MODE_PRIVATE)
 
-    /** Devuelve el veredicto cacheado o null. Formato: "tipo|expira|etiqueta|sev". */
+    /** Veredicto cacheado con su procedencia (motor + instante de guardado). */
+    data class CachedVerdict(val engineId: String, val verdict: HashVerdict, val storedAtMs: Long)
+
+    /**
+     * Devuelve el veredicto cacheado o null. Formato v2 con fecha de
+     * guardado; las entradas v1 (sin fecha) se leen derivándola de la
+     * caducidad — ver [CacheEntryCodec].
+     */
     @Synchronized
-    fun get(sha256: String): Pair<String, HashVerdict>? {
-        val raw = prefs.getString("h:$sha256", null) ?: return null
-        val p = raw.split('|', limit = 5)
-        if (p.size < 5) return null
-        if (System.currentTimeMillis() > (p[1].toLongOrNull() ?: 0)) return null
-        val v = when (p[0]) {
-            "M" -> HashVerdict.Malicious(p[3], runCatching { Severity.valueOf(p[4]) }.getOrDefault(Severity.MEDIUM))
+    fun get(sha256: String): CachedVerdict? {
+        val entry = CacheEntryCodec.decode(
+            prefs.getString("h:$sha256", null), System.currentTimeMillis()
+        ) ?: return null
+        val v = when (entry.code) {
+            "M" -> HashVerdict.Malicious(
+                entry.label,
+                runCatching { Severity.valueOf(entry.severityName) }.getOrDefault(Severity.MEDIUM)
+            )
             "C" -> HashVerdict.Clean
-            "N" -> HashVerdict.NotFound
-            else -> return null
+            else -> HashVerdict.NotFound
         }
-        return p[2] to v
+        return CachedVerdict(entry.engineId, v, entry.storedAtMs)
     }
 
+    /** Guarda el veredicto y devuelve su instante de guardado (procedencia). */
     @Synchronized
-    fun put(sha256: String, engine: String, v: HashVerdict) {
-        val (code, ttl, label, sev) = when (v) {
-            is HashVerdict.Malicious -> listOf("M", 7 * DAY, v.label.replace('|', '/'), v.severity.name)
-            HashVerdict.Clean -> listOf("C", 3 * DAY, "", "")
-            HashVerdict.NotFound -> listOf("N", 6 * HOUR, "", "")
-            else -> return
+    fun put(sha256: String, engine: String, v: HashVerdict): Long {
+        val now = System.currentTimeMillis()
+        val (code, label, sev) = when (v) {
+            is HashVerdict.Malicious -> Triple("M", v.label, v.severity.name)
+            HashVerdict.Clean -> Triple("C", "", "")
+            HashVerdict.NotFound -> Triple("N", "", "")
+            else -> return now
         }
-        val exp = System.currentTimeMillis() + (ttl as Long)
-        prefs.edit().putString("h:$sha256", "$code|$exp|$engine|$label|$sev").apply()
+        val entry = CacheEntry(
+            code = code, engineId = engine, label = label, severityName = sev,
+            storedAtMs = now, expiresAtMs = now + CacheEntryCodec.ttlFor(code)
+        )
+        prefs.edit().putString("h:$sha256", CacheEntryCodec.encode(entry)).apply()
         trim()
+        return now
     }
 
     @Synchronized
@@ -253,6 +273,67 @@ class CloudCache(context: Context) {
 
     @Synchronized
     fun markUploaded(sha256: String) { prefs.edit().putLong("u:$sha256", System.currentTimeMillis()).apply() }
+
+    /** Instante de la subida registrada, o 0 si no consta. */
+    @Synchronized
+    fun uploadedAt(sha256: String): Long = prefs.getLong("u:$sha256", 0L)
+
+    // ---- Subidas en cola pendientes de re-consulta (clave p:<sha256>) ----
+
+    /**
+     * Registra (o fusiona con el existente) un pendiente y programa su
+     * re-consulta. También marca la subida para que la caché NotFound no
+     * bloquee recoger el veredicto en un reescaneo.
+     */
+    @Synchronized
+    fun registerPending(entry: PendingUpload) {
+        val existing = pendingFor(entry.sha256)
+        val merged = existing?.mergedWith(entry) ?: entry
+        val e = prefs.edit().putString("p:${entry.sha256}", merged.encode())
+        if (!prefs.contains("u:${entry.sha256}")) {
+            e.putLong("u:${entry.sha256}", merged.queuedAtMs)
+        }
+        e.apply()
+        trimPending()
+        com.antiv.app.work.PendingRecheckScheduler.schedule(appContext)
+    }
+
+    @Synchronized
+    fun pendingFor(sha256: String): PendingUpload? =
+        PendingUpload.decode(prefs.getString("p:$sha256", null))
+
+    @Synchronized
+    fun pendingUploads(): List<PendingUpload> =
+        prefs.all.entries.asSequence()
+            .filter { it.key.startsWith("p:") }
+            .mapNotNull { PendingUpload.decode(it.value as? String) }
+            .sortedBy { it.nextDueMs }
+            .toList()
+
+    @Synchronized
+    fun updatePending(entry: PendingUpload) {
+        prefs.edit().putString("p:${entry.sha256}", entry.encode()).apply()
+    }
+
+    @Synchronized
+    fun removePending(sha256: String) {
+        prefs.edit().remove("p:$sha256").apply()
+    }
+
+    /** Próxima re-consulta debida entre los pendientes, o null si no hay. */
+    fun nextPendingDueMs(): Long? = pendingUploads().firstOrNull()?.nextDueMs
+
+    @Synchronized
+    private fun trimPending() {
+        val all = pendingUploads()
+        if (all.size > MAX_PENDING) {
+            val e = prefs.edit()
+            // Se conservan los más recientes; los viejos caducarían igualmente
+            all.sortedBy { it.queuedAtMs }.take(all.size - MAX_PENDING)
+                .forEach { e.remove("p:${it.sha256}") }
+            e.apply()
+        }
+    }
 
     private fun dayKey(engine: String) = "q:$engine:" + (System.currentTimeMillis() / DAY)
 
@@ -277,6 +358,9 @@ class CloudCache(context: Context) {
     companion object {
         const val HOUR = 3_600_000L
         const val DAY = 24 * HOUR
+
+        /** Tope del registro de pendientes (los más viejos se descartan). */
+        const val MAX_PENDING = 200
     }
 }
 
@@ -298,7 +382,10 @@ class CloudScanner(
         val reputationUnknown: Boolean,
         val notes: List<OnlineNote>,
         // v1.4.2: resultado de cada motor consultado (informe detallado)
-        val engines: List<EngineOutcome> = emptyList()
+        val engines: List<EngineOutcome> = emptyList(),
+        // Procedencia del veredicto que resolvió (detección o limpio):
+        // motor, instante y si vino de la caché o de consulta nueva
+        val provenance: VerdictProvenance? = null
     )
 
     private val koodous = KoodousClient.fromConfig(config)
@@ -337,6 +424,32 @@ class CloudScanner(
         else -> "Online"
     }
 
+    private fun provenance(engineId: String, atMs: Long, source: VerdictSource) =
+        VerdictProvenance(engineId, displayName(engineId), atMs, source)
+
+    /**
+     * Deja constancia de una subida en cola para re-consultarla después
+     * (worker) en vez de perder el veredicto si nadie reescanea.
+     */
+    private fun registerPending(
+        sha256: String, engineId: String, resumeToken: String,
+        file: File?, label: String, packageName: String?
+    ) {
+        val now = System.currentTimeMillis()
+        cache.registerPending(
+            PendingUpload(
+                sha256 = sha256,
+                engineId = engineId,
+                queuedAtMs = now,
+                nextDueMs = RecheckPolicy.initialNextDue(now),
+                resumeToken = resumeToken,
+                label = label.ifBlank { file?.name ?: "" }.take(80),
+                apkPath = file?.absolutePath ?: "",
+                packageName = packageName ?: ""
+            )
+        )
+    }
+
     private suspend fun paced(slot: Slot): Boolean {
         if (cache.isExhausted(slot.id)) return false
         if (slot.dailyCap > 0 && cache.used(slot.id) >= slot.dailyCap) return false
@@ -353,24 +466,34 @@ class CloudScanner(
     // v1.4.1: file siempre llega si existe en disco; hashOnly marca archivos
     // personales, que NUNCA se suben a los motores con clave (los motores sin
     // clave de subida sí los admiten: el usuario los activó para cualquier tipo)
-    suspend fun check(sha256: String, file: File?, hashOnly: Boolean, isCancelled: () -> Boolean): Result? {
+    suspend fun check(
+        sha256: String, file: File?, hashOnly: Boolean, isCancelled: () -> Boolean,
+        // Datos de presentación para el registro de pendientes (recheck):
+        // sin ellos la detección tardía no sabría qué archivo era
+        label: String = "", packageName: String? = null
+    ): Result? {
         val notes = ArrayList<OnlineNote>()
         val engineOutcomes = ArrayList<EngineOutcome>()
         // RONDA 2: un NotFound cacheado no debe impedir recoger el
         // veredicto de una muestra ya subida
-        cache.get(sha256)?.takeUnless { it.second == HashVerdict.NotFound && cache.wasUploaded(sha256) }?.let { (eng, v) ->
-            val cachedName = displayName(eng)
+        cache.get(sha256)?.takeUnless { it.verdict == HashVerdict.NotFound && cache.wasUploaded(sha256) }?.let { cached ->
+            val eng = cached.engineId
+            val v = cached.verdict
+            val prov = provenance(eng, cached.storedAtMs, VerdictSource.CACHE)
             when (v) {
                 is HashVerdict.Malicious ->
-                    engineOutcomes += EngineOutcome(cachedName, EngineOutcome.Kind.DETECTED, v.label)
+                    engineOutcomes += EngineOutcome(prov.engineName, EngineOutcome.Kind.DETECTED, v.label, prov)
                 HashVerdict.Clean ->
-                    engineOutcomes += EngineOutcome(cachedName, EngineOutcome.Kind.CLEAN)
+                    engineOutcomes += EngineOutcome(prov.engineName, EngineOutcome.Kind.CLEAN, "", prov)
                 else ->
-                    engineOutcomes += EngineOutcome(cachedName, EngineOutcome.Kind.NOT_FOUND)
+                    engineOutcomes += EngineOutcome(prov.engineName, EngineOutcome.Kind.NOT_FOUND, "", prov)
             }
+            // Un veredicto firme (de caché o fresco) resuelve cualquier
+            // subida en cola de este hash: ya no hay nada que re-consultar
+            if (v is HashVerdict.Malicious || v == HashVerdict.Clean) cache.removePending(sha256)
             return when (v) {
-                is HashVerdict.Malicious -> Result(v, eng, false, false, notes, engineOutcomes)
-                HashVerdict.Clean -> Result(null, null, true, false, notes, engineOutcomes)
+                is HashVerdict.Malicious -> Result(v, eng, false, false, notes, engineOutcomes, prov)
+                HashVerdict.Clean -> Result(null, null, true, false, notes, engineOutcomes, prov)
                 else -> Result(null, null, false, true, notes, engineOutcomes)
             }
         }
@@ -388,22 +511,26 @@ class CloudScanner(
             }
             val v = query()
             if (isCancelled()) return null
+            // Procedencia fresca: el instante en que el motor respondió
+            val prov = provenance(slot.id, System.currentTimeMillis(), VerdictSource.FRESH)
             when (v) {
                 is HashVerdict.Malicious -> {
                     cache.put(sha256, slot.id, v)
-                    engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.DETECTED, v.label)
+                    cache.removePending(sha256)
+                    engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.DETECTED, v.label, prov)
                     answered = true
-                    return Result(v, slot.id, false, false, notes, engineOutcomes.toList())
+                    return Result(v, slot.id, false, false, notes, engineOutcomes.toList(), prov)
                 }
                 HashVerdict.Clean -> {
                     cache.put(sha256, slot.id, v)
-                    engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.CLEAN)
+                    cache.removePending(sha256)
+                    engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.CLEAN, "", prov)
                     answered = true
-                    return Result(null, null, true, false, notes, engineOutcomes.toList())
+                    return Result(null, null, true, false, notes, engineOutcomes.toList(), prov)
                 }
                 HashVerdict.NotFound -> {
                     anyNotFound = true
-                    engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.NOT_FOUND)
+                    engineOutcomes += EngineOutcome(slot.name, EngineOutcome.Kind.NOT_FOUND, "", prov)
                     if (slot.id == EngineIds.VIRUSTOTAL) vtNotFound = true
                 }
                 HashVerdict.RateLimited -> {
@@ -490,24 +617,34 @@ class CloudScanner(
                 when (val v = t.run()) {
                     is UploadScanVerdict.Malicious -> {
                         val hv = HashVerdict.Malicious(v.label, v.severity)
-                        cache.put(sha256, t.slot.id, hv)
+                        val prov = provenance(t.slot.id, cache.put(sha256, t.slot.id, hv), VerdictSource.FRESH)
                         cache.markUploaded(sha256)
+                        cache.removePending(sha256)
                         notes += OnlineNote(t.slot.name, OnlineNote.UPLOADED)
-                        engineOutcomes += EngineOutcome(t.slot.name, EngineOutcome.Kind.DETECTED, v.label)
-                        return Result(hv, t.slot.id, false, false, notes, engineOutcomes.toList())
+                        engineOutcomes += EngineOutcome(t.slot.name, EngineOutcome.Kind.DETECTED, v.label, prov)
+                        return Result(hv, t.slot.id, false, false, notes, engineOutcomes.toList(), prov)
                     }
                     UploadScanVerdict.Clean -> {
-                        cache.put(sha256, t.slot.id, HashVerdict.Clean)
+                        val prov = provenance(
+                            t.slot.id, cache.put(sha256, t.slot.id, HashVerdict.Clean), VerdictSource.FRESH
+                        )
                         cache.markUploaded(sha256)
+                        cache.removePending(sha256)
                         notes += OnlineNote(t.slot.name, OnlineNote.UPLOADED)
-                        engineOutcomes += EngineOutcome(t.slot.name, EngineOutcome.Kind.CLEAN)
-                        return Result(null, null, true, false, notes, engineOutcomes.toList())
+                        engineOutcomes += EngineOutcome(t.slot.name, EngineOutcome.Kind.CLEAN, "", prov)
+                        return Result(null, null, true, false, notes, engineOutcomes.toList(), prov)
                     }
-                    UploadScanVerdict.Queued -> {
+                    is UploadScanVerdict.Queued -> {
                         cache.markUploaded(sha256)
+                        // En cola: queda registrado con su token de sondeo
+                        // para re-consultar después sin re-subir el archivo
+                        registerPending(sha256, t.slot.id, v.resumeToken, file, label, packageName)
                         notes += OnlineNote(t.slot.name, OnlineNote.UPLOADED)
                         notes += OnlineNote(t.slot.name, OnlineNote.PENDING)
-                        engineOutcomes += EngineOutcome(t.slot.name, EngineOutcome.Kind.PENDING)
+                        engineOutcomes += EngineOutcome(
+                            t.slot.name, EngineOutcome.Kind.PENDING, "",
+                            provenance(t.slot.id, System.currentTimeMillis(), VerdictSource.FRESH)
+                        )
                         acceptedByNoKey = true
                     }
                     UploadScanVerdict.RateLimited -> {
@@ -527,6 +664,20 @@ class CloudScanner(
         if (!acceptedByNoKey && !hashOnly && uploadAllowed && file != null && file.exists()) {
             if (cache.wasUploaded(sha256)) {
                 notes += OnlineNote("Online", OnlineNote.UPLOADED)
+                // Ya subido y aún sin veredicto: el informe lo dice como
+                // «en cola desde <fecha>» con el motor que lo aceptó (si
+                // consta en el registro; subidas de versiones anteriores
+                // solo guardaban la fecha)
+                val pending = cache.pendingFor(sha256)
+                val queuedAt = pending?.queuedAtMs ?: cache.uploadedAt(sha256)
+                if (queuedAt > 0) {
+                    val engId = pending?.engineId ?: ""
+                    notes += OnlineNote(displayName(engId), OnlineNote.PENDING)
+                    engineOutcomes += EngineOutcome(
+                        displayName(engId), EngineOutcome.Kind.PENDING, "",
+                        provenance(engId, queuedAt, VerdictSource.FRESH)
+                    )
+                }
             } else {
                 class Target(val slot: Slot, val maxBytes: Long, val send: () -> UploadResult)
                 val targets = ArrayList<Target>()
@@ -564,8 +715,14 @@ class CloudScanner(
                     when (t.send()) {
                         UploadResult.Uploaded -> {
                             cache.markUploaded(sha256)
+                            // Muestra enviada: pendiente de re-consulta por
+                            // hash (estos motores no dan token de sondeo)
+                            registerPending(sha256, t.slot.id, "", file, label, packageName)
                             notes += OnlineNote(t.slot.name, OnlineNote.UPLOADED)
-                            engineOutcomes += EngineOutcome(t.slot.name, EngineOutcome.Kind.UPLOADED)
+                            engineOutcomes += EngineOutcome(
+                                t.slot.name, EngineOutcome.Kind.UPLOADED, "",
+                                provenance(t.slot.id, System.currentTimeMillis(), VerdictSource.FRESH)
+                            )
                             done = true
                         }
                         UploadResult.RateLimited -> {
@@ -583,8 +740,106 @@ class CloudScanner(
         return Result(null, null, false, true, notes, engineOutcomes.toList())
     }
 
-    fun toDetection(r: HashVerdict.Malicious, engine: String, pkg: String?, label: String, apkPath: String, sha256: String) =
-        Detection(pkg, label, apkPath, sha256, engine, r.label, r.severity)
+    /**
+     * Re-consulta las subidas en cola ya debidas y actualiza su estado.
+     * Orden por entrada: si hay token de sondeo (Jotti / ClamAV online) se
+     * retoma en el mismo servicio sin re-subir; si no, cadena por hash
+     * (nunca se re-sube el archivo: check va sin file). Un veredicto firme
+     * cierra el pendiente; sin veredicto se reprograma con backoff y se
+     * abandona al caducar ([RecheckPolicy]). Devuelve la próxima fecha
+     * debida entre los pendientes que queden, o null si no queda ninguno.
+     *
+     * Limitación honesta: Dr.Web y SecureZZ no dejan token ni consulta
+     * por hash; si su análisis quedara en cola (hoy responden en la misma
+     * subida o fallan), la re-consulta dependería de que otro motor de la
+     * cadena conozca ya el hash.
+     */
+    suspend fun recheckDue(
+        nowMs: Long = System.currentTimeMillis(),
+        isTrusted: suspend (String) -> Boolean,
+        onDetection: suspend (PendingUpload, HashVerdict.Malicious, VerdictProvenance) -> Unit
+    ): Long? {
+        // Tope por pasada: la cadena por hash respeta los ritmos por motor
+        // (VirusTotal: 15,5 s entre consultas) y el worker no debe eternizarse
+        val due = cache.pendingUploads()
+            .filter { RecheckPolicy.isDue(it, nowMs) || RecheckPolicy.isExpired(it, nowMs) }
+            .take(MAX_RECHECK_PER_RUN)
+        for (entry in due) {
+            if (RecheckPolicy.isExpired(entry, nowMs)) {
+                cache.removePending(entry.sha256)
+                continue
+            }
+            if (isTrusted(entry.sha256)) {
+                cache.removePending(entry.sha256)
+                continue
+            }
+            val resumeClient: ((String) -> UploadScanVerdict)? = when {
+                entry.resumeToken.isBlank() -> null
+                entry.engineId == EngineIds.JOTTI && jotti != null -> jotti::resume
+                entry.engineId == EngineIds.CLAMAVONLINE && garyshood != null -> garyshood::resume
+                else -> null
+            }
+            // Sin forma de preguntar (motores desactivados): no se quema el
+            // intento; el worker reprogramará y se probará más tarde
+            if (resumeClient == null && !hasEngines) continue
+
+            var malicious: HashVerdict.Malicious? = null
+            var prov: VerdictProvenance? = null
+            val outcome: RecheckOutcome
+            if (resumeClient != null) {
+                outcome = when (val v = resumeClient(entry.resumeToken)) {
+                    is UploadScanVerdict.Malicious -> {
+                        malicious = HashVerdict.Malicious(v.label, v.severity)
+                        prov = provenance(
+                            entry.engineId,
+                            cache.put(entry.sha256, entry.engineId, malicious),
+                            VerdictSource.FRESH
+                        )
+                        RecheckOutcome.DETECTED
+                    }
+                    UploadScanVerdict.Clean -> {
+                        cache.put(entry.sha256, entry.engineId, HashVerdict.Clean)
+                        RecheckOutcome.CLEAN
+                    }
+                    is UploadScanVerdict.Queued -> RecheckOutcome.STILL_PENDING
+                    UploadScanVerdict.RateLimited, is UploadScanVerdict.Failed ->
+                        RecheckOutcome.FAILED
+                }
+            } else {
+                val r = check(
+                    entry.sha256, null, hashOnly = true, isCancelled = { false },
+                    label = entry.label,
+                    packageName = entry.packageName.ifBlank { null }
+                )
+                outcome = when {
+                    r?.detection != null -> {
+                        malicious = r.detection
+                        prov = r.provenance ?: provenance(
+                            r.detectionEngine ?: entry.engineId,
+                            System.currentTimeMillis(), VerdictSource.FRESH
+                        )
+                        RecheckOutcome.DETECTED
+                    }
+                    r?.clean == true -> RecheckOutcome.CLEAN
+                    else -> RecheckOutcome.STILL_PENDING
+                }
+            }
+            if (outcome == RecheckOutcome.DETECTED && malicious != null && prov != null) {
+                onDetection(entry, malicious, prov)
+            }
+            when (val t = RecheckPolicy.onOutcome(entry, outcome, System.currentTimeMillis())) {
+                RecheckTransition.Resolved, RecheckTransition.Dropped ->
+                    cache.removePending(entry.sha256)
+                is RecheckTransition.Retry -> cache.updatePending(t.entry)
+            }
+        }
+        return cache.nextPendingDueMs()
+    }
+
+    fun toDetection(
+        r: HashVerdict.Malicious, engine: String, pkg: String?, label: String,
+        apkPath: String, sha256: String, provenance: VerdictProvenance? = null
+    ) = Detection(pkg, label, apkPath, sha256, engine, r.label, r.severity, provenance)
 
     companion object {
         const val MAX_UPLOAD_BYTES = 32L * 1024 * 1024
@@ -597,6 +852,8 @@ class CloudScanner(
         const val DRWEB_MAX_BYTES = 10L * 1000 * 1000
         const val GARYSHOOD_MAX_BYTES = 100L * 1000 * 1000
         const val SECUREZZ_MAX_BYTES = 100L * 1000 * 1000
+        /** Pendientes re-consultados por pasada del worker. */
+        const val MAX_RECHECK_PER_RUN = 20
         private val locks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
         private val lastCall = java.util.concurrent.ConcurrentHashMap<String, Long>()
     }

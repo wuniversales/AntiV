@@ -175,6 +175,31 @@ fun AntiVAppScaffold() {
                     },
                     onOpenPending = {
                         navController.navigate("pending_detections") { launchSingleTop = true }
+                    },
+                    // Salud accionable: ruta exacta del problema. Las
+                    // sub-pantallas de ajustes se apilan sobre el hub
+                    // "settings" para que su "← Ajustes" vuelva al hub y
+                    // no a Inicio; la sección concreta la pide
+                    // NavigationBus.requestedSection (scroll en SectionCard).
+                    onOpenRoute = { route ->
+                        if (route.startsWith("settings_")) {
+                            // Como la pestaña Ajustes: hub limpio, sin
+                            // restaurar sub-pantallas guardadas que
+                            // quedarían debajo de la destino
+                            navController.navigate("settings") {
+                                popUpTo(navController.graph.findStartDestination().id)
+                                launchSingleTop = true
+                            }
+                            navController.navigate(route) { launchSingleTop = true }
+                        } else {
+                            navController.navigate(route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                     }
                 )
             } }

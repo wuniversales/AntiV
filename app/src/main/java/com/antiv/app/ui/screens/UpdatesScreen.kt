@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import com.antiv.app.R
 import com.antiv.app.ServiceLocator
 import com.antiv.app.data.settings.AppSettings
+import com.antiv.app.data.extra.extraDb
 import com.antiv.app.ui.components.UpdateErrorDetails
 import com.antiv.app.ui.components.rememberUpdateRetryClock
 import com.antiv.app.ui.components.SectionCard
@@ -100,6 +101,16 @@ fun UpdatesScreen() {
                     style = MaterialTheme.typography.bodySmall
                 )
             }
+            // Versión y fecha de build REALES de cada base (cabecera
+            // ClamAV-VDB), con aviso de caducidad de daily.cvd: las mismas
+            // líneas que en Inicio, sin duplicar la lógica
+            val dbInfos = com.antiv.app.ui.components.rememberDatabaseFileInfos(
+                includeCustom = settings.customDbUrl.isNotBlank(),
+                refreshKey = meta.lastUpdateAt to meta.signatures
+            )
+            com.antiv.app.ui.components.DatabaseInfoLines(
+                dbInfos, settings.dbUpdateIntervalHours, nowMs
+            )
             Text(
                 if (meta.lastUpdateAt > 0) {
                     stringResource(R.string.home_last_update_fmt, Formatters.dateTime(meta.lastUpdateAt))
@@ -252,6 +263,18 @@ fun UpdatesScreen() {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("🔄 " + stringResource(R.string.updates_update_now))
+            }
+        }
+
+        // ---- Bases extra sin clave (Echap/Amnesty/iRepair/ESET) ----------
+        SectionCard(title = stringResource(R.string.extra_dbs_title)) {
+            Text(
+                stringResource(R.string.extra_dbs_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            for (source in com.antiv.app.data.extra.ExtraSources.Source.entries) {
+                ExtraDatabaseUpdateCard(source, settings)
             }
         }
 
@@ -426,5 +449,82 @@ fun UpdatesScreen() {
             Text("⚡ " + stringResource(R.string.updates_update_all))
         }
 
+    }
+}
+
+/** Una base extra en Actualizaciones: versión/fecha/estado y manual. */
+@Composable
+private fun ExtraDatabaseUpdateCard(
+    source: com.antiv.app.data.extra.ExtraSources.Source,
+    settings: AppSettings
+) {
+    val context = LocalContext.current
+    val config = settings.extraDb(source)
+    var refreshKey by remember(source) { mutableStateOf(0) }
+    val meta = remember(source, refreshKey, config.enabled) {
+        com.antiv.app.data.extra.ExtraDatabaseRepository(context).meta(source)
+    }
+    Text(source.displayName, style = MaterialTheme.typography.titleMedium)
+    Text(
+        if (meta.indicators > 0) {
+            stringResource(
+                R.string.extra_indicators,
+                meta.indicators, meta.hashes, meta.packages, meta.domains
+            ) + if (meta.version.isNotBlank()) " · v" + meta.version else ""
+        } else {
+            stringResource(R.string.extra_not_downloaded)
+        },
+        style = MaterialTheme.typography.bodySmall
+    )
+    Text(
+        if (meta.updatedAt > 0) {
+            stringResource(
+                R.string.home_last_update_fmt, Formatters.dateTime(meta.updatedAt)
+            )
+        } else {
+            stringResource(R.string.home_last_update_never)
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (meta.lastError.isNotBlank()) {
+        Text(
+            stringResource(R.string.extra_last_error, meta.lastError),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    Text(
+        stringResource(R.string.extra_attribution, source.attribution),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Button(
+        enabled = config.enabled,
+        onClick = {
+            val request = OneTimeWorkRequestBuilder<
+                com.antiv.app.work.ExtraDatabaseWorker>()
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .setInputData(
+                    workDataOf(
+                        com.antiv.app.work.ExtraDatabaseWorker.KEY_SOURCE_ID to source.id,
+                        com.antiv.app.work.ExtraDatabaseWorker.KEY_ORIGIN to "manual"
+                    )
+                )
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(
+                com.antiv.app.work.ExtraDatabaseWorker.manualName(source),
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+            refreshKey++
+        },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text("🔄 " + stringResource(R.string.extra_update_now))
     }
 }

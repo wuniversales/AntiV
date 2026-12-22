@@ -116,7 +116,9 @@ fun BackupSection() {
                 message = null
                 val bytes = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                        context.contentResolver.openInputStream(uri)!!.use {
+                            com.antiv.app.engine.ShareCopy.readLimited(it, 2_000_000)
+                        }
                     }.getOrNull()
                 }
                 if (bytes == null || bytes.size > 2_000_000) {

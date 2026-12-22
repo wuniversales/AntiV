@@ -32,10 +32,20 @@ class SignatureIndex private constructor(
     val logical: LogicalIndex = LogicalIndex.EMPTY,
     /** Índice en disco con TODAS las firmas hash de main.cvd (híbrido:
      *  daily/custom en memoria, main consultable en disco sin RAM). */
-    val diskHashes: DiskHashIndex? = null
+    val diskHashes: DiskHashIndex? = null,
+    /** Indicadores extra por paquete/certificado/dominio (Echap, Amnesty,
+     *  iRepair, ESET), con procedencia en el nombre de firma. */
+    val extraPackages: Map<String, String> = emptyMap(),
+    val extraCerts: Map<String, String> = emptyMap(),
+    val extraDomains: Map<String, String> = emptyMap()
 ) {
     val size: Int get() = md5.size + sha1.size + sha256.size + patterns.size +
-        logical.size + (diskHashes?.totalHashes ?: 0)
+        logical.size + (diskHashes?.totalHashes ?: 0) +
+        extraPackages.size + extraCerts.size + extraDomains.size
+
+    fun lookupPackage(packageName: String): String? = extraPackages[packageName]
+    fun lookupDomain(domain: String): String? =
+        extraDomains[domain.lowercase().trimEnd('.')]
 
     /** Busca un hash hex en memoria y, si no está, en el índice en disco. */
     fun lookupHash(hashHex: String): String? {
@@ -68,12 +78,32 @@ class SignatureIndex private constructor(
          *  solo durante el parseo de main.cvd; patrones y lógicas siguen
          *  en memoria como siempre. */
         var hashSink: ((name: String, hash: String) -> Unit)? = null
+
+        /** RONDA 3: validación de una base recién descargada sin cargarla:
+         *  cuenta firmas válidas y descarta todo (memoria ~0). Sin esto,
+         *  validar con topes 0 seguía admitiendo el margen extra Android. */
+        var countOnly: Boolean = false
         val md5 = LinkedHashMap<String, String>()
         val sha1 = LinkedHashMap<String, String>()
         val sha256 = LinkedHashMap<String, String>()
         val patterns = ArrayList<SignatureIndex.HexPattern>()
         val infos = ArrayList<DatabaseInfo>()
         val logical = ArrayList<LogicalSig>()
+        val extraPackages = LinkedHashMap<String, String>()
+        val extraCerts = LinkedHashMap<String, String>()
+        val extraDomains = LinkedHashMap<String, String>()
+
+        /** Indicador extra deduplicado: la primera procedencia gana. */
+        fun addExtra(kind: String, value: String, signatureName: String) {
+            if (countOnly) return
+            val map = when (kind) {
+                "PACKAGE" -> extraPackages
+                "CERT_SHA1" -> extraCerts
+                "DOMAIN" -> extraDomains
+                else -> return
+            }
+            if (map.size < MAX_EXTRA_INDICATORS) map.putIfAbsent(value, signatureName)
+        }
 
         /** Firmas válidas presentadas al builder (antes de topes/duplicados). */
         var seenSignatures: Int = 0
@@ -81,7 +111,8 @@ class SignatureIndex private constructor(
 
         /** Firmas actualmente en el índice en construcción. */
         val currentSize: Int
-            get() = md5.size + sha1.size + sha256.size + patterns.size + logical.size
+            get() = md5.size + sha1.size + sha256.size + patterns.size + logical.size +
+                extraPackages.size + extraCerts.size + extraDomains.size
 
         /** v1.3.14: firmas de Android (nombres "Andr…"/"Android…"/"PUA.Andr…")
          *  tienen prioridad: se admiten aunque se haya alcanzado el tope
@@ -93,6 +124,7 @@ class SignatureIndex private constructor(
         fun addLogical(sig: LogicalSig) {
             if (sig.name in ignored) return
             seenSignatures++
+            if (countOnly) return
             if (logical.size < MAX_LOGICAL) logical.add(sig)
         }
 
@@ -153,6 +185,7 @@ class SignatureIndex private constructor(
             }
             if (name in ignored) return
             seenSignatures++
+            if (countOnly) return
             hashSink?.let { it(name, hash); return }
             val existing = map[hash]
             if (existing != null) {
@@ -188,6 +221,7 @@ class SignatureIndex private constructor(
             if (!ok || bytes.size > limits.maxPatternBytes || bytes.isEmpty()) return
             if (name in ignored) return
             seenSignatures++
+            if (countOnly) return
             val pattern = SignatureIndex.HexPattern(name, bytes)
             // RONDA 2: deduplicar patrones por bytes (daily y main comparten
             // muchos; ocupaban huecos de los 15.000 y duplicaban detecciones)
@@ -239,7 +273,8 @@ class SignatureIndex private constructor(
                 HashMap(md5), HashMap(sha1), HashMap(sha256),
                 patterns.toList(), infos.toList(),
                 if (logical.isEmpty()) LogicalIndex.EMPTY else LogicalIndex(logical.toList()),
-                diskHashes
+                diskHashes,
+                HashMap(extraPackages), HashMap(extraCerts), HashMap(extraDomains)
             )
         }
     }
@@ -248,6 +283,7 @@ class SignatureIndex private constructor(
         /** Margen extra por categoría reservado a firmas de Android (v1.3.14). */
         internal const val ANDROID_EXTRA = 50_000
         internal const val MAX_LOGICAL = 5_000
+        internal const val MAX_EXTRA_INDICATORS = 100_000
 
         /** MD5 / SHA-1 / SHA-256 del contenido vacío: nunca son firmas útiles. */
         internal val EMPTY_HASHES = setOf(
@@ -347,6 +383,8 @@ object CvdParser {
         if (isGzip) {
             GZIPInputStream(raw, 64 * 1024).use { decompressed ->
                 count += parseTarOrLooseStream(decompressed, name, builder)
+                val drain = ByteArray(64 * 1024)
+                while (decompressed.read(drain) > 0) { /* CRC */ }
             }
         } else if (isCvdHeader) {
             // FIX v1.1.11: la cabecera del CVD oficial es SIEMPRE un bloque de
@@ -377,16 +415,21 @@ object CvdParser {
                 }
                 p++
             }
-            if (gzipStart >= 0) {
-                var toGzip = gzipStart.toLong()
-                while (toGzip > 0) {
-                    val s = raw.skip(toGzip)
-                    if (s <= 0) break
-                    toGzip -= s
-                }
-                GZIPInputStream(raw, 64 * 1024).use { decompressed ->
-                    count += parseTarOrLooseStream(decompressed, name, builder)
-                }
+            // RONDA 3: cabecera CVD sin gzip detrás es base corrupta,
+            // no una base con 0 firmas
+            check(gzipStart >= 0) { "CVD sin cuerpo gzip" }
+            var toGzip = gzipStart.toLong()
+            while (toGzip > 0) {
+                val s = raw.skip(toGzip)
+                if (s <= 0) break
+                toGzip -= s
+            }
+            GZIPInputStream(raw, 64 * 1024).use { decompressed ->
+                count += parseTarOrLooseStream(decompressed, name, builder)
+                // Drenar hasta EOF: verifica CRC/ISIZE del gzip (antes el
+                // bloque cero del tar cortaba antes y nunca se comprobaba)
+                val drain = ByteArray(64 * 1024)
+                while (decompressed.read(drain) > 0) { /* CRC */ }
             }
         } else {
             BufferedReader(InputStreamReader(raw, Charsets.ISO_8859_1), 64 * 1024).use { reader ->
@@ -413,11 +456,13 @@ object CvdParser {
             var count = processEntry(input, firstName, firstSize, builder)
             while (true) {
                 val read = readFully(input, header)
-                if (read < TAR_BLOCK) break
+                if (read == 0) break
+                // RONDA 3: tar truncado = error, no fin silencioso
+                check(read >= TAR_BLOCK) { "tar truncado" }
                 val entryName = readString(header, 0, 100)
                 if (entryName.isNullOrEmpty()) break // bloque cero → fin del tar
                 val size = readOctal(header, 124, 12)
-                if (size < 0) break
+                check(size >= 0) { "tar con tamaño inválido" }
                 count += processEntry(input, entryName, size, builder)
             }
             return count

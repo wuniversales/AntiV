@@ -25,8 +25,13 @@ import java.util.concurrent.TimeUnit
 sealed class UploadScanVerdict {
     data class Malicious(val label: String, val severity: Severity) : UploadScanVerdict()
     data object Clean : UploadScanVerdict()
-    /** El servicio aceptó el archivo pero el análisis no terminó a tiempo. */
-    data object Queued : UploadScanVerdict()
+
+    /**
+     * El servicio aceptó el archivo pero el análisis no terminó a tiempo.
+     * [resumeToken] permite retomar el sondeo más tarde sin re-subir
+     * (id de trabajo de Jotti, código de resultados de ClamAV online).
+     */
+    data class Queued(val resumeToken: String = "") : UploadScanVerdict()
     data object RateLimited : UploadScanVerdict()
     data class Failed(val reason: String) : UploadScanVerdict()
 }
@@ -147,33 +152,53 @@ class JottiClient {
 
         repeat(POLLS) {
             delay(4_000)
-            val pReq = Request.Builder()
-                .url("https://virusscan.jotti.org/ajax/filescanjobprogress.php?id=$id&lang=en-US")
-                .header("User-Agent", UA).get().build()
-            val json = poll.newCall(pReq).execute().use { r ->
-                if (!r.isSuccessful) null else JSONObject(r.body?.string() ?: "{}")
-            } ?: return@repeat
-            val done = json.optJSONObject("meta")?.optString("finishstamp", "")?.isNotBlank() == true
-            if (!done) return@repeat
-            val scanners = json.optJSONObject("filescanner")
-            if (scanners == null || scanners.length() == 0) return UploadScanVerdict.Clean
-            val hits = ArrayList<String>()
-            val keys = scanners.keys()
-            while (keys.hasNext()) {
-                val engine = keys.next()
-                val v = scanners.optJSONObject(engine) ?: continue
-                val malware = v.optString("malwarename", "").trim()
-                if (malware.isNotEmpty() && malware != "null") hits += "$engine: $malware"
-            }
-            return if (hits.isNotEmpty()) {
-                UploadScanVerdict.Malicious(
-                    "Jotti: " + hits.take(3).joinToString("; "), Severity.HIGH
-                )
-            } else UploadScanVerdict.Clean
+            // Un fallo transitorio de sondeo no aborta: se sigue esperando
+            val v = runCatching { pollOnce(id) }.getOrNull()
+            if (v is UploadScanVerdict.Malicious || v == UploadScanVerdict.Clean) return v
         }
-        UploadScanVerdict.Queued
+        UploadScanVerdict.Queued(id)
     } catch (e: Exception) {
         UploadScanVerdict.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    /**
+     * Re-consulta de un trabajo en cola sin re-subir el archivo: un solo
+     * sondeo con el id guardado. Sigue en cola → [UploadScanVerdict.Queued]
+     * con el mismo token; id caducado/error → Failed (el recheck pasará
+     * entonces a la cadena por hash).
+     */
+    fun resume(id: String): UploadScanVerdict = try {
+        pollOnce(id) ?: UploadScanVerdict.Queued(id)
+    } catch (e: Exception) {
+        UploadScanVerdict.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    /** Un sondeo: veredicto si terminó, null si sigue analizando. */
+    private fun pollOnce(id: String): UploadScanVerdict? {
+        val pReq = Request.Builder()
+            .url("https://virusscan.jotti.org/ajax/filescanjobprogress.php?id=$id&lang=en-US")
+            .header("User-Agent", UA).get().build()
+        val json = poll.newCall(pReq).execute().use { r ->
+            if (!r.isSuccessful) return UploadScanVerdict.Failed("http-${r.code}")
+            JSONObject(r.body?.string() ?: "{}")
+        }
+        val done = json.optJSONObject("meta")?.optString("finishstamp", "")?.isNotBlank() == true
+        if (!done) return null
+        val scanners = json.optJSONObject("filescanner")
+        if (scanners == null || scanners.length() == 0) return UploadScanVerdict.Clean
+        val hits = ArrayList<String>()
+        val keys = scanners.keys()
+        while (keys.hasNext()) {
+            val engine = keys.next()
+            val v = scanners.optJSONObject(engine) ?: continue
+            val malware = v.optString("malwarename", "").trim()
+            if (malware.isNotEmpty() && malware != "null") hits += "$engine: $malware"
+        }
+        return if (hits.isNotEmpty()) {
+            UploadScanVerdict.Malicious(
+                "Jotti: " + hits.take(3).joinToString("; "), Severity.HIGH
+            )
+        } else UploadScanVerdict.Clean
     }
 
     companion object { private const val POLLS = 12 }
@@ -249,25 +274,41 @@ class GaryshoodClient {
 
         repeat(POLLS) {
             delay(4_000)
-            val pReq = Request.Builder()
-                .url("https://www.garyshood.com/virus/results.php?r=$code")
-                .header("User-Agent", UA).get().build()
-            val text = poll.newCall(pReq).execute().use { r ->
-                if (!r.isSuccessful) null else stripHtml(r.body?.string() ?: "")
-            } ?: return@repeat
-            if (text.contains("is scanning", ignoreCase = true)) return@repeat
-            val found = Regex("([^\n]{1,120} FOUND)").find(text)?.groupValues?.get(1)?.trim()
-            return when {
-                found != null -> UploadScanVerdict.Malicious(
-                    "ClamAV online: $found", Severity.HIGH
-                )
-                text.contains(" OK") -> UploadScanVerdict.Clean
-                else -> UploadScanVerdict.Failed("respuesta-invalida")
-            }
+            // Como antes: un sondeo fallido o ilegible no aborta la espera;
+            // si no llega veredicto queda en cola y se re-consulta después
+            val v = runCatching { pollOnce(code) }.getOrNull()
+            if (v is UploadScanVerdict.Malicious || v == UploadScanVerdict.Clean) return v
         }
-        UploadScanVerdict.Queued
+        UploadScanVerdict.Queued(code)
     } catch (e: Exception) {
         UploadScanVerdict.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    /** Re-consulta con el código guardado, sin re-subir (ver JottiClient.resume). */
+    fun resume(code: String): UploadScanVerdict = try {
+        pollOnce(code) ?: UploadScanVerdict.Queued(code)
+    } catch (e: Exception) {
+        UploadScanVerdict.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    /** Un sondeo: veredicto si terminó, null si sigue analizando. */
+    private fun pollOnce(code: String): UploadScanVerdict? {
+        val pReq = Request.Builder()
+            .url("https://www.garyshood.com/virus/results.php?r=$code")
+            .header("User-Agent", UA).get().build()
+        val text = poll.newCall(pReq).execute().use { r ->
+            if (!r.isSuccessful) return UploadScanVerdict.Failed("http-${r.code}")
+            stripHtml(r.body?.string() ?: "")
+        }
+        if (text.contains("is scanning", ignoreCase = true)) return null
+        val found = Regex("([^\n]{1,120} FOUND)").find(text)?.groupValues?.get(1)?.trim()
+        return when {
+            found != null -> UploadScanVerdict.Malicious(
+                "ClamAV online: $found", Severity.HIGH
+            )
+            text.contains(" OK") -> UploadScanVerdict.Clean
+            else -> UploadScanVerdict.Failed("respuesta-invalida")
+        }
     }
 
     companion object { private const val POLLS = 8 }

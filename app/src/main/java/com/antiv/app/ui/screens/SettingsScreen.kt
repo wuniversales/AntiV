@@ -100,6 +100,7 @@ import com.antiv.app.ui.icons.LocationOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.antiv.app.ui.components.tvTextFieldEscape
+import com.antiv.app.data.extra.extraDb
 
 private val dayLabelResources = listOf(
     R.string.day_monday,
@@ -1102,6 +1103,317 @@ private fun DatabasesSection(
                     Text("⏹️ " + stringResource(R.string.scan_stop))
                 }
             }
+        }
+    }
+    ExtraDatabasesSection(settings, repo, scope)
+    LanShareSection(settings, repo, scope)
+}
+
+/** Bases extra gratuitas sin clave: mismas opciones que ClamAV por fuente. */
+@Composable
+private fun ExtraDatabasesSection(
+    settings: AppSettings,
+    repo: SettingsRepository,
+    scope: CoroutineScope
+) {
+    val context = LocalContext.current
+    SectionCard(title = "🧩 " + stringResource(R.string.extra_dbs_title)) {
+        Text(
+            stringResource(R.string.extra_dbs_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        for (source in com.antiv.app.data.extra.ExtraSources.Source.entries) {
+            ExtraDatabaseCard(source, settings, repo, scope, context)
+        }
+    }
+}
+
+@Composable
+private fun ExtraDatabaseCard(
+    source: com.antiv.app.data.extra.ExtraSources.Source,
+    settings: AppSettings,
+    repo: SettingsRepository,
+    scope: CoroutineScope,
+    context: android.content.Context
+) {
+    val config = settings.extraDb(source)
+    val meta = remember(source, config.enabled) {
+        com.antiv.app.data.extra.ExtraDatabaseRepository(context).meta(source)
+    }
+    var showAdvanced by remember(source) { mutableStateOf(false) }
+    var showFrequencyMenu by remember(source) { mutableStateOf(false) }
+    var updating by remember(source) { mutableStateOf(false) }
+    val descriptionRes = when (source) {
+        com.antiv.app.data.extra.ExtraSources.Source.ECHAP -> R.string.extra_echap_desc
+        com.antiv.app.data.extra.ExtraSources.Source.AMNESTY -> R.string.extra_amnesty_desc
+        com.antiv.app.data.extra.ExtraSources.Source.IREPAIR -> R.string.extra_irepair_desc
+        com.antiv.app.data.extra.ExtraSources.Source.ESET -> R.string.extra_eset_desc
+    }
+    SwitchRow(
+        title = source.displayName,
+        description = stringResource(descriptionRes),
+        checked = config.enabled,
+        onChange = { enabled ->
+            scope.launch {
+                repo.setExtraDb(source.id, config.copy(enabled = enabled))
+                UpdateScheduler.apply(context, repo.settingsBlocking())
+                ServiceLocator.signatureRepository.refresh()
+            }
+        }
+    )
+    if (meta.indicators > 0) {
+        Text(
+            stringResource(
+                R.string.extra_indicators,
+                meta.indicators, meta.hashes, meta.packages, meta.domains
+            ),
+            style = MaterialTheme.typography.bodySmall
+        )
+    } else {
+        Text(
+            stringResource(R.string.extra_not_downloaded),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    Text(
+        stringResource(R.string.extra_attribution, source.attribution),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (config.enabled) {
+        com.antiv.app.ui.components.ExpandableHeader(
+            text = (if (showAdvanced) "▾ " else "▸ ") + "⚙️ " +
+                stringResource(R.string.set_db_advanced),
+            onToggle = { showAdvanced = !showAdvanced }
+        )
+        if (showAdvanced) {
+            com.antiv.app.ui.components.Submenu {
+                Text(
+                    stringResource(R.string.settings_update_frequency),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Box {
+                    FilledTonalButton(
+                        onClick = { showFrequencyMenu = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            stringResource(
+                                frequencyOptions.firstOrNull {
+                                    it.first == config.intervalHours
+                                }?.second ?: R.string.freq_24h
+                            )
+                        )
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                    }
+                    DropdownMenu(
+                        expanded = showFrequencyMenu,
+                        onDismissRequest = { showFrequencyMenu = false }
+                    ) {
+                        frequencyOptions.forEach { (hours, labelRes) ->
+                            DropdownMenuItem(
+                                text = { Text(stringResource(labelRes)) },
+                                onClick = {
+                                    showFrequencyMenu = false
+                                    scope.launch {
+                                        repo.setExtraDb(
+                                            source.id,
+                                            config.copy(intervalHours = hours)
+                                        )
+                                        UpdateScheduler.apply(
+                                            context, repo.settingsBlocking()
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                SwitchRow(
+                    title = stringResource(R.string.settings_update_wifi_only),
+                    description = stringResource(R.string.settings_update_wifi_only_desc),
+                    checked = config.wifiOnly,
+                    onChange = { enabled ->
+                        scope.launch {
+                            repo.setExtraDb(source.id, config.copy(wifiOnly = enabled))
+                            UpdateScheduler.apply(context, repo.settingsBlocking())
+                        }
+                    }
+                )
+                SwitchRow(
+                    title = stringResource(R.string.settings_update_charging_only),
+                    description = stringResource(
+                        R.string.settings_update_charging_only_desc
+                    ),
+                    checked = config.chargingOnly,
+                    onChange = { enabled ->
+                        scope.launch {
+                            repo.setExtraDb(
+                                source.id, config.copy(chargingOnly = enabled)
+                            )
+                            UpdateScheduler.apply(context, repo.settingsBlocking())
+                        }
+                    }
+                )
+            }
+        }
+        FilledTonalButton(
+            enabled = !updating,
+            onClick = {
+                updating = true
+                val request = OneTimeWorkRequestBuilder<
+                    com.antiv.app.work.ExtraDatabaseWorker>()
+                    .setConstraints(
+                        Constraints.Builder()
+                            .setRequiredNetworkType(NetworkType.CONNECTED)
+                            .build()
+                    )
+                    .setInputData(
+                        workDataOf(
+                            com.antiv.app.work.ExtraDatabaseWorker.KEY_SOURCE_ID to
+                                source.id,
+                            com.antiv.app.work.ExtraDatabaseWorker.KEY_ORIGIN to "manual"
+                        )
+                    )
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    com.antiv.app.work.ExtraDatabaseWorker.manualName(source),
+                    ExistingWorkPolicy.REPLACE,
+                    request
+                )
+                updating = false
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("🔄 " + stringResource(R.string.extra_update_now))
+        }
+    }
+}
+
+/** Compartir bases originales firmadas por red local (opción 1). */
+@Composable
+private fun LanShareSection(
+    settings: AppSettings,
+    repo: SettingsRepository,
+    scope: CoroutineScope
+) {
+    val context = LocalContext.current
+    val lanState by com.antiv.app.data.lan.LanShareManager.state
+        .collectAsStateWithLifecycle()
+
+    DisposableEffect(settings.lanShareEnabled) {
+        if (settings.lanShareEnabled) {
+            com.antiv.app.data.lan.LanShareManager.start(context)
+            com.antiv.app.data.lan.LanShareManager.discover(context)
+        }
+        onDispose {
+            if (!settings.lanShareEnabled) {
+                com.antiv.app.data.lan.LanShareManager.stop()
+            }
+        }
+    }
+
+    SectionCard(title = "📡 " + stringResource(R.string.lan_title)) {
+        Text(
+            stringResource(R.string.lan_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SwitchRow(
+            title = stringResource(R.string.lan_enable),
+            description = stringResource(R.string.lan_enable_desc),
+            checked = settings.lanShareEnabled,
+            onChange = { enabled ->
+                scope.launch { repo.setLanShareEnabled(enabled) }
+                if (enabled) {
+                    com.antiv.app.data.lan.LanShareManager.start(context)
+                    com.antiv.app.data.lan.LanShareManager.discover(context)
+                } else {
+                    com.antiv.app.data.lan.LanShareManager.stop()
+                }
+            }
+        )
+        if (settings.lanShareEnabled) {
+            lanState.pendingPairing?.let { pending ->
+                Text(
+                    stringResource(R.string.lan_pairing_code, pending.sas),
+                    style = MaterialTheme.typography.titleLarge
+                )
+                Text(
+                    stringResource(R.string.lan_pairing_hint),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            com.antiv.app.data.lan.LanShareManager.confirmPairing(true)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("✅ " + stringResource(R.string.lan_confirm)) }
+                    FilledTonalButton(
+                        onClick = {
+                            com.antiv.app.data.lan.LanShareManager.confirmPairing(false)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("❌ " + stringResource(R.string.lan_reject)) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        com.antiv.app.data.lan.LanShareManager.discover(context)
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text("🔍 " + stringResource(R.string.lan_searching)) }
+                FilledTonalButton(
+                    onClick = {
+                        com.antiv.app.data.lan.LanShareManager.openPairingWindow()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) { Text(stringResource(R.string.lan_pair)) }
+            }
+            if (lanState.peers.isEmpty()) {
+                Text(
+                    stringResource(R.string.lan_no_devices),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            for (peer in lanState.peers) {
+                Text(
+                    peer.name + " · " + stringResource(
+                        if (peer.paired) R.string.lan_paired else R.string.lan_not_paired
+                    ),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                if (!peer.paired) {
+                    FilledTonalButton(
+                        onClick = {
+                            com.antiv.app.data.lan.LanShareManager.pairWith(context, peer)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text(stringResource(R.string.lan_pair)) }
+                } else {
+                    FilledTonalButton(
+                        enabled = !lanState.busy,
+                        onClick = {
+                            com.antiv.app.data.lan.LanShareManager.syncFrom(context, peer)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🔄 " + stringResource(R.string.lan_sync)) }
+                }
+            }
+            if (lanState.status.isNotBlank()) {
+                Text(lanState.status, style = MaterialTheme.typography.bodySmall)
+            }
+            FilledTonalButton(
+                onClick = {
+                    com.antiv.app.data.lan.LanShareManager.forgetPaired(context)
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(stringResource(R.string.lan_forget)) }
         }
     }
 }

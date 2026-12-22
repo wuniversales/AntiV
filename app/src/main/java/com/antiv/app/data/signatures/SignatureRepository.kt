@@ -4,6 +4,7 @@ import android.content.Context
 import com.antiv.app.engine.CvdParser
 import com.antiv.app.engine.DiskHashIndex
 import com.antiv.app.engine.SignatureIndex
+import com.antiv.app.data.extra.extraDb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,8 @@ class SignatureRepository(private val context: Context) {
         val mainSeen: Int = 0,
         val dailySeen: Int = 0,
         val customSeen: Int = 0,
+        /** Indicadores de bases extra activadas cargados en el índice. */
+        val extraSigs: Int = 0,
         val lastUpdateAt: Long = 0
     )
 
@@ -71,10 +74,10 @@ class SignatureRepository(private val context: Context) {
     }
 
     /** Carga (una sola vez en vuelo) el índice desde los .cvd descargados. */
-    suspend fun load(): SignatureIndex? {
-        cached?.let { return it }
+    suspend fun load(force: Boolean = false): SignatureIndex? {
+        if (!force) cached?.let { return it }
         val existing = inFlight
-        if (existing != null) return existing.await()
+        if (existing != null && !force) return existing.await()
         val deferred = scope.async { loadInternal() }
         inFlight = deferred
         val result = runCatching { deferred.await() }.getOrNull()
@@ -95,6 +98,33 @@ class SignatureRepository(private val context: Context) {
         // sustitución: el total no crece, pero la cobertura útil sí).
         var daily = 0; var main = 0; var custom = 0
         var dailySeen = 0; var mainSeen = 0; var customSeen = 0
+        // Bases extra activadas primero: son pequeñas y así los topes de
+        // daily/main no las recortan. Deduplicadas entre fuentes con
+        // procedencia en el nombre de firma.
+        var extra = 0
+        runCatching {
+            val settings = com.antiv.app.data.settings.SettingsRepository(context)
+                .settingsBlocking()
+            val extraRepo = com.antiv.app.data.extra.ExtraDatabaseRepository(context)
+            val groups = com.antiv.app.data.extra.ExtraSources.Source.entries
+                .filter { source ->
+                    settings.extraDb(source).enabled
+                }
+                .map { source -> extraRepo.loadIndicators(source) }
+            val beforeExtra = builder.currentSize
+            for (indicator in com.antiv.app.data.extra.ExtraSources.merge(groups)) {
+                when (indicator.kind) {
+                    com.antiv.app.data.extra.ExtraSources.Kind.MD5,
+                    com.antiv.app.data.extra.ExtraSources.Kind.SHA1,
+                    com.antiv.app.data.extra.ExtraSources.Kind.SHA256 ->
+                        builder.addHash(indicator.signatureName, indicator.value)
+                    else -> builder.addExtra(
+                        indicator.kind.name, indicator.value, indicator.signatureName
+                    )
+                }
+            }
+            extra = builder.currentSize - beforeExtra
+        }
         if (dailyFile().exists()) {
             val before = builder.currentSize
             CvdParser.parse(dailyFile(), "daily.cvd", builder)?.let {
@@ -150,18 +180,20 @@ class SignatureRepository(private val context: Context) {
         }
         val index = builder.build(diskHashes)
         if (index.isEmpty) {
-            cached = null
-            return@withLock null
+            // RONDA 3: índice nuevo vacío no sustituye al bueno en
+            // memoria ni toca las prefs (antes meta() devolvía cifras
+            // viejas y la actualización corrupta salía como éxito)
+            return@withLock cached
         }
         cached = index
-        saveMeta(index.size, builder.seenSignatures - seenAdjustment, main, daily, custom, mainSeen, dailySeen, customSeen)
+        saveMeta(index.size, builder.seenSignatures - seenAdjustment, main, daily, custom, mainSeen, dailySeen, customSeen, extra)
         index
     }
 
-    /** Invalida la caché (tras descargar bases nuevas). */
+    /** Recarga tras descargar bases nuevas, sin perder el índice vivo
+     *  si el nuevo sale vacío/corrupto (swap solo al confirmar). */
     suspend fun refresh() {
-        loadMutex.withLock { cached = null }
-        load()
+        load(force = true)
     }
 
     fun meta(): Meta = metaFlowInternal.value
@@ -177,13 +209,14 @@ class SignatureRepository(private val context: Context) {
         mainSeen = prefs.getInt("main_seen", 0),
         dailySeen = prefs.getInt("daily_seen", 0),
         customSeen = prefs.getInt("custom_seen", 0),
+        extraSigs = prefs.getInt("extra_loaded", 0),
         lastUpdateAt = prefs.getLong("last_update_at", 0)
     )
 
     private fun saveMeta(
         total: Int, totalSeen: Int,
         main: Int, daily: Int, custom: Int,
-        mainSeen: Int, dailySeen: Int, customSeen: Int
+        mainSeen: Int, dailySeen: Int, customSeen: Int, extra: Int = 0
     ) {
         // OJO: cargar el índice NO es actualizar las bases. Antes saveMeta
         // ponía last_update_at = ahora en cada carga, así que la fecha de
@@ -198,6 +231,7 @@ class SignatureRepository(private val context: Context) {
             .putInt("main_seen", mainSeen)
             .putInt("daily_seen", dailySeen)
             .putInt("custom_seen", customSeen)
+            .putInt("extra_loaded", extra)
             .apply()
         metaFlowInternal.value = readMeta()
     }

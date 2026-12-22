@@ -105,7 +105,10 @@ class HistoryRepository(
         sha256: String,
         engine: String,
         signature: String,
-        severity: String
+        severity: String,
+        // Procedencia del veredicto online (0 / "" si local o no consta)
+        verdictAt: Long = 0,
+        verdictSource: String = ""
     ): Long = historyDao.insertDetection(
         DetectionEntity(
             sessionId = sessionId,
@@ -115,9 +118,16 @@ class HistoryRepository(
             sha256 = sha256,
             engine = engine,
             signature = signature,
-            severity = severity
+            severity = severity,
+            detectedAt = System.currentTimeMillis(),
+            verdictAt = verdictAt,
+            verdictSource = verdictSource
         )
     )
+
+    /** ¿Ya hay una detección pendiente de este hash+motor? (dedupe recheck) */
+    suspend fun hasPendingDetection(sha256: String, engine: String): Boolean =
+        historyDao.pendingCountForShaEngine(sha256, engine) > 0
 
     // v1.2.4: acción aplicada a TODAS las detecciones de un mismo archivo
     // (un archivo puede tener varias amenazas: ClamAV + Koodous + VirusTotal)

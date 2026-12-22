@@ -141,6 +141,11 @@ class HybridScanner(
                     localError = outcome.error
                 }
             }
+            // Indicadores extra por paquete (Echap/Amnesty/iRepair):
+            // stalkerware conocido aunque el APK haya cambiado de hash
+            index.lookupPackage(target.packageName)?.let { signature ->
+                hits += ApkAnalyzer.RawHit(signature, EngineIds.CLAMAV)
+            }
             collect(hits.distinctBy { it.signature }, EngineIds.CLAMAV)
             val localDets = detections.filter { it.engine == EngineIds.CLAMAV }
             engineResults += EngineOutcome(
@@ -165,13 +170,19 @@ class HybridScanner(
             cloudAsked = true
             // v1.4.1: el archivo llega siempre si existe; CloudScanner decide
             // qué motores pueden subirlo (los de clave nunca ven hashOnly)
-            val r = cloud.check(sha256, File(mainApk), target.hashOnly, isCancelled)
+            val r = cloud.check(
+                sha256, File(mainApk), target.hashOnly, isCancelled,
+                label = target.label, packageName = target.packageName
+            )
                 ?: return@withContext if (isCancelled()) null else
                     ScanItemResult(target, sha256, detections, null, notes, reputationUnknown = !hasLocal, notScanned = !hasLocal)
             notes = r.notes
             engineResults += r.engines
             if (r.detection != null && r.detectionEngine != null) {
-                detections += cloud.toDetection(r.detection, r.detectionEngine, target.packageName, target.label, mainApk, sha256)
+                detections += cloud.toDetection(
+                    r.detection, r.detectionEngine, target.packageName, target.label,
+                    mainApk, sha256, r.provenance
+                )
             }
             unknown = r.reputationUnknown
         }

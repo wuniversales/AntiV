@@ -54,6 +54,13 @@ interface DetectionDao {
     @Query("SELECT COUNT(*) FROM detections WHERE packageName = :pkg AND action = 'PENDING'")
     suspend fun pendingCountForPackage(pkg: String): Int
 
+    /** Detección pendiente de un hash+motor (dedupe del recheck de cola). */
+    @Query(
+        "SELECT COUNT(*) FROM detections WHERE sha256 = :sha AND engine = :engine " +
+            "AND action = 'PENDING'"
+    )
+    suspend fun pendingCountForShaEngine(sha: String, engine: String): Int
+
     // v1.2.3: gestión del historial desde la interfaz
     @Query("DELETE FROM detections WHERE sessionId = :sessionId")
     suspend fun deleteDetectionsForSession(sessionId: Long)
@@ -148,7 +155,7 @@ interface AllowlistDao {
 
 @Database(
     entities = [ScanSessionEntity::class, DetectionEntity::class, AllowlistEntity::class, ScannedAppEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AntiVDatabase : RoomDatabase() {
@@ -173,13 +180,32 @@ abstract class AntiVDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 3→4: procedencia del veredicto online en detecciones. Solo añade
+         * dos columnas con DEFAULT (deben coincidir con el @ColumnInfo de
+         * la entidad para que Room valide el esquema): las detecciones
+         * antiguas quedan con verdictAt = 0 / verdictSource = '' («no
+         * consta») y el historial se conserva entero.
+         */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `detections` ADD COLUMN `verdictAt` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `detections` ADD COLUMN `verdictSource` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
         fun build(context: Context): AntiVDatabase =
             Room.databaseBuilder(context, AntiVDatabase::class.java, "antiv.db")
                 // v1.4.1: migración 2→3 SIN perder el historial (solo añade
                 // la tabla de apps analizadas; los escaneos antiguos quedan
-                // sin lista de apps). El borrado destructivo queda solo
-                // como red de seguridad para saltos no previstos.
-                .addMigrations(MIGRATION_2_3)
+                // sin lista de apps). 3→4 añade la procedencia del veredicto.
+                // El borrado destructivo queda solo como red de seguridad
+                // para saltos no previstos.
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .fallbackToDestructiveMigration()
                 .build()
     }

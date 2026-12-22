@@ -80,7 +80,16 @@ class MainActivity : FragmentActivity() {
             val unlocked by ServiceLocator.appLockManager.unlocked.collectAsStateWithLifecycle()
             val locked = settings.appLockEnabled && !unlocked &&
                 DeviceCredential.isDeviceSecure(this@MainActivity)
-            SideEffect { ServiceLocator.appLockManager.mode = settings.appLockMode }
+            SideEffect {
+                ServiceLocator.appLockManager.mode = settings.appLockMode
+                // RONDA 3: con bloqueo activado, sin miniatura en Recientes
+                // ni capturas (la pantalla bloqueada enseñaba el contenido)
+                if (settings.appLockEnabled) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             AntiVTheme(themeMode = settings.themeMode) {
                 // v1.4.3 (TV): con el D-pad, el scroll alinea arriba el rect
                 // pedido; las filas piden su tarjeta entera (ver SectionCard),

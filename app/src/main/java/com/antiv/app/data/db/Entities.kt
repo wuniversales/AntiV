@@ -1,5 +1,6 @@
 package com.antiv.app.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -69,7 +70,14 @@ data class DetectionEntity(
     val signature: String,
     val severity: String, // HIGH | MEDIUM | LOW
     val action: String = DetectionActions.PENDING,
-    val detectedAt: Long = 0
+    val detectedAt: Long = 0,
+    // Procedencia del veredicto online (migración 3→4): instante del
+    // veredicto y si fue consulta nueva (FRESH) o caché (CACHE). 0 / ""
+    // en detecciones locales y en las anteriores a la migración. El motor
+    // ya consta en `engine`. Se guarda aquí, y no solo en la caché por
+    // hash, porque el historial vive más que la caché.
+    @ColumnInfo(defaultValue = "0") val verdictAt: Long = 0,
+    @ColumnInfo(defaultValue = "''") val verdictSource: String = ""
 )
 
 /** Lista de confianza: los hashes aquí presentes se omiten durante el escaneo. */

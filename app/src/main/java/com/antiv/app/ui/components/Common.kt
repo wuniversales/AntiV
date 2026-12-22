@@ -47,8 +47,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewResponder
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.antiv.app.ui.nav.NavigationBus
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntSize
@@ -140,9 +144,20 @@ fun SectionCard(
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    // Salud accionable: si Inicio pidió esta sección exacta, scroll hasta
+    // ella al componer y consumir la petición (una sola vez).
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val requestedSection by NavigationBus.requestedSection.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedSection) {
+        if (requestedSection != null && requestedSection == title) {
+            NavigationBus.requestedSection.value = null
+            runCatching { bringIntoViewRequester.bringIntoView() }
+        }
+    }
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester)
             // v1.4.4/v1.4.5 (TV): la tarjeta es una unidad de revelado
             .tvRevealUnit()
     ) {

@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.antiv.app.engine.AppTarget
+import com.antiv.app.engine.ShareCopy
 import com.antiv.app.ui.theme.AntiVTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -57,12 +58,33 @@ class ShareScanActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val shared = copySharedFiles()
+        // RONDA 3: la copia va en IO con topes (antes en el hilo
+        // principal, sin límite: ANR y caché llena con envíos enormes)
         setContent {
             AntiVTheme(
                 themeMode = ServiceLocator.settingsRepository.settingsBlocking().themeMode
             ) {
-                ShareScanScreen(shared)
+                var shared by remember { mutableStateOf<List<Pair<Uri, File>>?>(null) }
+                LaunchedEffect(Unit) {
+                    shared = withContext(Dispatchers.IO) { copySharedFiles() }
+                }
+                val files = shared
+                if (files == null) {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.share_title),
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                } else {
+                    ShareScanScreen(files)
+                }
             }
         }
     }
@@ -89,7 +111,9 @@ class ShareScanActivity : ComponentActivity() {
         }
         val out = ArrayList<Pair<Uri, File>>()
         var n = 0
-        for (uri in uris) {
+        var totalBytes = 0L
+        for (uri in uris.take(ShareCopy.MAX_FILES)) {
+            if (totalBytes >= ShareCopy.MAX_TOTAL_BYTES) break
             runCatching {
                 val original = contentResolver.query(
                     uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
@@ -98,10 +122,16 @@ class ShareScanActivity : ComponentActivity() {
                 } ?: "archivo_${n + 1}"
                 val safe = original.replace(Regex("[^A-Za-z0-9._()\\- ]"), "_").take(80)
                 val dest = File(dir, "${System.currentTimeMillis()}_${n}_$safe")
-                contentResolver.openInputStream(uri)?.use { input ->
-                    dest.outputStream().use { input.copyTo(it) }
+                val copied = contentResolver.openInputStream(uri)?.use { input ->
+                    ShareCopy.copyLimited(
+                        input, dest,
+                        minOf(ShareCopy.MAX_FILE_BYTES, ShareCopy.MAX_TOTAL_BYTES - totalBytes)
+                    )
+                } ?: -1
+                if (copied > 0) {
+                    totalBytes += copied
+                    out += (uri to dest)
                 }
-                if (dest.length() > 0) out += (uri to dest)
                 n++
             }
         }
@@ -223,8 +253,12 @@ private fun ShareScanScreen(files: List<Pair<Uri, File>>) {
                                     var anyDeleted = false
                                     ui.items.forEachIndexed { index, item ->
                                         if (!item.isDetected) return@forEachIndexed
-                                        val entry = files.getOrNull(index)
-                                            ?: return@forEachIndexed
+                                        // RONDA 3: mapear por ruta, no por índice
+                                        // (el escaneo emite en orden de fin)
+                                        val entry = files.firstOrNull {
+                                            it.second.absolutePath ==
+                                                item.target.apkPaths.firstOrNull()
+                                        } ?: return@forEachIndexed
                                         val sha = item.detections.firstOrNull()?.sha256
                                             ?: item.sha256
                                         val ok = withContext(Dispatchers.IO) {
@@ -367,7 +401,7 @@ private fun ShareScanScreen(files: List<Pair<Uri, File>>) {
                                             )
                                             // v1.2.3: acciones sobre la amenaza (se
                                             // ocultan tras una acción masiva, v1.2.4)
-                                            val entry = files.getOrNull(index)
+                                            val entry = files.firstOrNull { it.second.absolutePath == item.target.apkPaths.firstOrNull() }
                                             if (entry != null && !bulkApplied) {
                                                 ThreatActions(item, entry, context)
                                             }
