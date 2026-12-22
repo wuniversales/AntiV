@@ -9,8 +9,9 @@ import java.io.InputStreamReader
 import java.io.SequenceInputStream
 import java.util.zip.GZIPInputStream
 
-/** Una base de datos procesada (conteo de firmas por archivo). */
-data class DatabaseInfo(val name: String, val signatures: Int)
+/** Una base procesada: [signatures] = firmas válidas leídas; [loaded] = las que
+ *  quedaron realmente en el índice tras los topes (neto atribuido a esta base). */
+data class DatabaseInfo(val name: String, val signatures: Int, val loaded: Int = 0)
 
 /**
  * Índice de firmas ClamAV en memoria:
@@ -49,12 +50,20 @@ class SignatureIndex private constructor(
     )
 
     class Builder(private val limits: LoadLimits = LoadLimits()) {
-        val md5 = HashMap<String, String>()
-        val sha1 = HashMap<String, String>()
-        val sha256 = HashMap<String, String>()
+        val md5 = LinkedHashMap<String, String>()
+        val sha1 = LinkedHashMap<String, String>()
+        val sha256 = LinkedHashMap<String, String>()
         val patterns = ArrayList<SignatureIndex.HexPattern>()
         val infos = ArrayList<DatabaseInfo>()
         val logical = ArrayList<LogicalSig>()
+
+        /** Firmas válidas presentadas al builder (antes de topes/duplicados). */
+        var seenSignatures: Int = 0
+            private set
+
+        /** Firmas actualmente en el índice en construcción. */
+        val currentSize: Int
+            get() = md5.size + sha1.size + sha256.size + patterns.size + logical.size
 
         /** v1.3.14: firmas de Android (nombres "Andr…"/"Android…"/"PUA.Andr…")
          *  tienen prioridad: se admiten aunque se haya alcanzado el tope
@@ -64,14 +73,51 @@ class SignatureIndex private constructor(
 
         /** Firmas lógicas/con comodines de Android (pocas: ~300 en las bases reales). */
         fun addLogical(sig: LogicalSig) {
+            seenSignatures++
             if (logical.size < MAX_LOGICAL) logical.add(sig)
         }
 
-        private fun room(size: Int, limit: Int, name: String): Boolean =
-            size < limit || (size < limit + ANDROID_EXTRA && isAndroid(name))
-
         /** v1.4.1: firmas que ClamAV marca como ignoradas (daily.ign2 / .ign) */
         val ignored = HashSet<String>()
+
+        // Colas FIFO de claves/posiciones de prioridad baja (Win/PE y otros SO)
+        // ya admitidas: cuando el tope está lleno y llega una firma útil para
+        // Android (o genérica), expulsa a la más antigua de estas en vez de
+        // perderse. Sin esto, daily.cvd llenaba los topes con firmas Win.*
+        // en orden de archivo y las Android de main.cvd solo entraban por el
+        // margen extra. La expulsión mantiene el mismo techo de memoria.
+        private val lowMd5 = ArrayDeque<String>()
+        private val lowSha1 = ArrayDeque<String>()
+        private val lowSha256 = ArrayDeque<String>()
+        private val lowPatterns = ArrayDeque<Int>()
+
+        /** ¿Cabe [name] en una categoría con [size] firmas y tope [limit],
+         *  expulsando una de prioridad baja si hace falta? Devuelve la clave
+         *  a expulsar (hashes) o null si cabe sin expulsar; lanza no: usa
+         *  [Admission] para distinguir "no cabe". */
+        private sealed interface Admission {
+            data object Fits : Admission
+            data class EvictHash(val key: String) : Admission
+            data object Rejected : Admission
+        }
+
+        private fun admissionHash(
+            size: Int, limit: Int, name: String,
+            map: Map<String, String>, lowQueue: ArrayDeque<String>
+        ): Admission {
+            if (size < limit) return Admission.Fits
+            if (relevance(name) > 0) {
+                while (lowQueue.isNotEmpty()) {
+                    val victim = lowQueue.removeFirst()
+                    val victimName = map[victim] ?: continue
+                    if (relevance(victimName) == 0) return Admission.EvictHash(victim)
+                }
+            }
+            // Margen extra solo para Android y solo si no quedaba nada
+            // expulsable (todo lo cargado ya es útil): techo de memoria acotado.
+            if (isAndroid(name) && size < limit + ANDROID_EXTRA) return Admission.Fits
+            return Admission.Rejected
+        }
 
         fun addHash(name: String, hash: String) {
             // FIX v1.4.1: el hash de un contenido VACÍO (md5 d41d8cd9…, etc.)
@@ -79,15 +125,30 @@ class SignatureIndex private constructor(
             // evita comprobando también el tamaño, que aquí no se guarda):
             // «Andr.Malware.Android_0294-3» saltaba en casi todas las apps
             if (hash in EMPTY_HASHES) return
-            when (hash.length) {
-                32 -> if (room(md5.size, limits.maxMd5, name)) md5[hash] = name
-                40 -> if (room(sha1.size, limits.maxSha1, name)) sha1[hash] = name
-                64 -> if (room(sha256.size, limits.maxSha256, name)) sha256[hash] = name
+            val (map, limit, lowQueue) = when (hash.length) {
+                32 -> Triple(md5, limits.maxMd5, lowMd5)
+                40 -> Triple(sha1, limits.maxSha1, lowSha1)
+                64 -> Triple(sha256, limits.maxSha256, lowSha256)
+                else -> return
             }
+            seenSignatures++
+            val existing = map[hash]
+            if (existing != null) {
+                // Mismo hash con nombre más relevante (p. ej. Android frente
+                // a Win): se conserva el nombre útil sin gastar memoria.
+                if (relevance(name) > relevance(existing)) map[hash] = name
+                return
+            }
+            when (val admission = admissionHash(map.size, limit, name, map, lowQueue)) {
+                is Admission.EvictHash -> map.remove(admission.key)
+                Admission.Fits -> Unit
+                else -> return
+            }
+            map[hash] = name
+            if (relevance(name) == 0) lowQueue.addLast(hash)
         }
 
         fun addPattern(name: String, hex: String) {
-            if (!room(patterns.size, limits.maxPatterns, name)) return
             if (hex.length % 2 != 0 || hex.isEmpty()) return
             // v1.3.1: mínimo de 8 BYTES (16 caracteres hex) por firma, como
             // el ClamAV real: patrones más cortos coinciden casualmente en
@@ -103,7 +164,25 @@ class SignatureIndex private constructor(
                 bytes[i] = ((high shl 4) or low).toByte()
             }
             if (!ok || bytes.size > limits.maxPatternBytes || bytes.isEmpty()) return
-            patterns.add(SignatureIndex.HexPattern(name, bytes))
+            seenSignatures++
+            val pattern = SignatureIndex.HexPattern(name, bytes)
+            if (patterns.size < limits.maxPatterns) {
+                if (relevance(name) == 0) lowPatterns.addLast(patterns.size)
+                patterns.add(pattern)
+                return
+            }
+            if (relevance(name) > 0) {
+                while (lowPatterns.isNotEmpty()) {
+                    val victim = lowPatterns.removeFirst()
+                    if (victim in patterns.indices && relevance(patterns[victim].name) == 0) {
+                        patterns[victim] = pattern // sustitución en el sitio: mismo tamaño
+                        return
+                    }
+                }
+            }
+            if (isAndroid(name) && patterns.size < limits.maxPatterns + ANDROID_EXTRA) {
+                patterns.add(pattern)
+            }
         }
 
         fun addInfo(info: DatabaseInfo) { infos.add(info) }
@@ -136,6 +215,36 @@ class SignatureIndex private constructor(
         fun isAndroidSig(name: String): Boolean {
             val n = name.lowercase()
             return n.startsWith("andr") || n.startsWith("pua.andr") || n.contains("android.")
+        }
+
+        /**
+         * Relevancia de una firma para Android, para decidir qué se pierde
+         * cuando los topes de memoria recortan las bases:
+         *  3 = Android; 2 = multiplataforma que puede aparecer en un APK o
+         *  archivo del teléfono (Java, JS, HTML, documentos, Unix/Linux,
+         *  genéricas Trojan/Worm/PUA sin SO); 0 = de otro sistema operativo
+         *  (Win/PE, macOS, etc.): nunca casará con una app Android y es lo
+         *  primero que se expulsa. Todo lo demás queda en 1 (desconocida,
+         *  se conserva antes que una Win pero no expulsa a nadie salvo a 0).
+         */
+        fun relevance(name: String): Int {
+            if (isAndroidSig(name)) return 3
+            val n = name.lowercase()
+            val otherOs = listOf(
+                "win.", "win32", "win64", "w32.", "w64.", "msil", "pe.", "osx.",
+                "macos", "mac.", "dos.", "os2", "freebsd", "solaris", "aix.",
+                "hpux", "irix", "sunos", "beos", "amiga", "atarist", "symbian",
+                "blackberry", "ios.", "iphone", "wince", "windows"
+            )
+            if (otherOs.any { n.startsWith(it) || n.contains(".$it") || n.contains(it) && it.length > 4 }) return 0
+            val crossPlatform = listOf(
+                "java.", "js.", "javascript", "html", "doc.", "pdf.", "rtf.",
+                "unix.", "linux.", "elf.", "script", "php.", "perl", "python",
+                "trojan.", "worm.", "pua.", "adware", "riskware", "exploit",
+                "phishing", "eicar", "test"
+            )
+            if (crossPlatform.any { n.startsWith(it) || n.contains(it) }) return 2
+            return 1
         }
 
         fun empty(): SignatureIndex =
@@ -473,9 +582,10 @@ object CvdParser {
                         }
                         continue
                     }
-                    val before = builder.patterns.size
+                    // Cuenta como leída aunque el tope la rechace/expulse a
+                    // otra: la UI muestra cargadas frente a leídas (X de Y).
                     builder.addPattern(name, hex)
-                    if (builder.patterns.size > before) count++
+                    count++
                 }
             }
         }
