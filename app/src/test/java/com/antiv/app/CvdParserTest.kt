@@ -260,4 +260,50 @@ class CvdParserTest {
             tmp.delete()
         }
     }
+
+    @Test
+    fun `eicar dentro de una entrada zip de un apk se detecta`() {
+        // Como un APK real: ZIP con classes.dex inocuo y el EICAR escondido
+        // en assets. El hash de la ENTRADA debe casar con la firma .hdb.
+        val builder = SignatureIndex.Builder()
+        CvdParser.parseText("main.hdb", "$eicarMd5:68:Eicar-Test-Signature", builder)
+        val index = builder.build()
+        val apk = File.createTempFile("falso", ".apk")
+        try {
+            java.util.zip.ZipOutputStream(apk.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("classes.dex"))
+                zip.write(ByteArray(4096))
+                zip.closeEntry()
+                zip.putNextEntry(java.util.zip.ZipEntry("assets/carga.bin"))
+                zip.write(eicarBody.toByteArray(Charsets.US_ASCII))
+                zip.closeEntry()
+            }
+            val hits = ArrayList<String>()
+            val outcome = com.antiv.app.engine.ApkAnalyzer(index)
+                .scanApk(apk.absolutePath) { hits.add(it.signature) }
+            assertEquals(null, outcome.error)
+            assertEquals(listOf("Eicar-Test-Signature"), hits)
+        } finally {
+            apk.delete()
+        }
+    }
+
+    @Test
+    fun `un patron que cruza el borde de ventana se detecta`() {
+        // PatternMatcher trabaja en ventanas de 64 KiB con solape: un patrón
+        // a caballo entre dos ventanas no debe perderse (ni duplicarse el
+        // acierto importa: FileScanner deduplica por firma)
+        val builder = SignatureIndex.Builder()
+        CvdParser.parseText("main.ndb", "Win.Test.Borde-1:0:*:deadbeefcafebabe00112233", builder)
+        val index = builder.build()
+        val pattern = byteArrayOf(
+            0xde.toByte(), 0xad.toByte(), 0xbe.toByte(), 0xef.toByte(),
+            0xca.toByte(), 0xfe.toByte(), 0xba.toByte(), 0xbe.toByte(),
+            0x00, 0x11, 0x22, 0x33
+        )
+        val data = ByteArray(64 * 1024 + 1024)
+        System.arraycopy(pattern, 0, data, 64 * 1024 - 5, pattern.size)
+        val outcome = FileScanner.scanBytes("borde.bin", data, index)
+        assertEquals(listOf("Win.Test.Borde-1"), outcome.signatures)
+    }
 }

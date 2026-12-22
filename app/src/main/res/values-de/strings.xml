@@ -349,7 +349,9 @@
     <string name="fw_mode_desc_connmgr">Trennt die komplette Netzwerkverbindung (WLAN und mobil) jeder blockierten App über ConnectivityManager (Android 13+) mittels Shizuku/Dhizuku/root. Ohne VPN-Tunnel: das System selbst blockiert.</string>
     <string name="fw_mode_desc_npm">Methode mit NetworkPolicyManager über Shizuku/Dhizuku/Root: blockiert die mobilen HINTERGRUND-Daten jeder markierten App (WLAN und Vordergrund nicht). Kein VPN-Tunnel.</string>
     <string name="fw_screen_off">Netz bei ausgeschaltetem Display trennen</string>
-    <string name="fw_screen_off_desc">Bei ausgeschaltetem Display verlieren ALLE Apps das Netz (Akku- und Datensparmodus).</string>
+    <string name="fw_screen_off_desc">Bei ausgeschaltetem Display verlieren ALLE Apps das Netz (Akku- und Datensparmodus). Achtung: Das trennt auch Push-Benachrichtigungen und Hintergrund-Nachrichten; Nachrichten kommen erst beim Einschalten des Displays an.</string>
+    <string name="fw_screen_off_warn_title">Netz bei ausgeschaltetem Display trennen?</string>
+    <string name="fw_screen_off_warn_text">Mit dieser Option verlieren ALLE Apps das Netz, sobald das Display ausgeht. Das umfasst Push-Benachrichtigungen und Hintergrund-Nachrichten (WhatsApp, Telegram, E-Mail…): Du erhältst keine Nachrichten oder Hinweise, bis du das Display einschaltest. Nutze sie nur, wenn dir diese Stille die Akku- und Datenersparnis wert ist.</string>
     <string name="fw_lan_card">Lokales Netzwerk</string>
     <string name="fw_lan_pick">Apps mit lokalem Netzwerkzugriff konfigurieren erlauben</string>
     <string name="fw_lan_pick_desc">Aus ist das lokale Netzwerk für ALLE Apps blockiert. Ein gibt den Chip „Lokales Netzwerk“ pro App in der Firewall-Liste frei, mit dem du wählst, welche Apps es erreichen dürfen (10.x, 172.16-31.x, 192.168.x, 169.254.x). Nur mit iptables voll wirksam.</string>
@@ -464,7 +466,9 @@
     <string name="set_mode_offline">Offline (nur lokal)</string>
     <string name="set_mode_online">Online (nur Cloud)</string>
     <string name="set_upload_full">Vollständige Datei hochladen, wenn kein Eintrag existiert</string>
-    <string name="set_upload_privacy">Datenschutz: kennt kein Dienst die Datei, wird sie an einen Online-Analysedienst gesendet (max. 32 MB). Diese Dienste können hochgeladene Dateien mit der Sicherheits-Community und Antivirus-Herstellern teilen. Gilt im Modus Dual/Online für jede App, ohne Nachfrage.</string>
+    <string name="set_upload_privacy">Standardmäßig aus. Wenn du es einschaltest und kein Online-Dienst eine Datei an ihrem Hash erkennt, sendet AntiV die VOLLSTÄNDIGE Datei (die analysierte APK oder Datei, bis zum Limit jedes Dienstes) an die aktivierten Online-Dienste: Jotti, Dr.Web, ClamAV online oder SecureZZ und/oder Koodous, VirusTotal, MetaDefender oder Kaspersky. Diese Dienste können sie aufbewahren und mit der Sicherheits-Community und Antivirus-Herstellern teilen. Gilt im Modus Dual/Online, ohne jedes Mal zu fragen.</string>
+    <string name="set_upload_confirm_title">Vollständige Dateien an Online-Dienste hochladen?</string>
+    <string name="set_upload_confirm_text">Du erlaubst AntiV, die vollständige Datei (nicht nur ihren Hash) an die aktivierten Online-Dienste zu senden —Jotti, Dr.Web, ClamAV online, SecureZZ, Koodous, VirusTotal, MetaDefender oder Kaspersky—, wenn keiner sie am Hash erkennt. Diese Dienste können die Datei aufbewahren und mit der Sicherheits-Community und Antivirus-Herstellern teilen. Aktiviere dies nicht, wenn du private oder berufliche Dateien prüfst. Du kannst es jederzeit ausschalten.</string>
     <string name="set_sec_realtime">Echtzeitschutz</string>
     <string name="set_rt_online">Online-Prüfung bei Installation/Update</string>
     <string name="set_rt_downloads">Alle Downloads überwachen</string>
@@ -759,4 +763,6 @@
     <string name="fw_diag_clear">Leeren</string>
     <string name="url_filter_err_dns_listener">Der lokale Resolver des Filters konnte nicht starten (Port 5354): Die DNS-Regel wurde entfernt und der Filter gestoppt.</string>
     <string name="url_filter_err_rules_left">Die DNS-Regel des Filters konnte nicht entfernt werden. Beim nächsten App-Start wird es erneut versucht; wenn weiterhin kein Netz besteht, neu starten.</string>
+    <string name="home_databases_loaded_fmt">%1$s von %2$s Signaturen aus %3$d Dateien geladen</string>
+    <string name="updates_file_loaded_fmt">%1$s: %2$s von %3$s geladen</string>
 </resources>

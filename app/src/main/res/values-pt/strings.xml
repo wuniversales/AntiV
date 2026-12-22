@@ -349,7 +349,9 @@
     <string name="fw_mode_desc_connmgr">Corta todo o acesso à rede (Wi-Fi e dados móveis) de cada app bloqueada com ConnectivityManager (Android 13 ou superior), via Shizuku/Dhizuku/root. Sem túnel VPN: o próprio sistema aplica o bloqueio.</string>
     <string name="fw_mode_desc_npm">Método NetworkPolicyManager via Shizuku/Dhizuku/root: bloqueia os dados móveis em SEGUNDO PLANO de cada app marcado (não corta Wi-Fi nem o primeiro plano). Sem túnel VPN.</string>
     <string name="fw_screen_off">Cortar a rede com a tela apagada</string>
-    <string name="fw_screen_off_desc">Com a tela apagada, TODAS as apps ficam sem rede (economia de bateria e dados).</string>
+    <string name="fw_screen_off_desc">Com a tela apagada, TODAS as apps ficam sem rede (economia de bateria e dados). Atenção: isto também corta as notificações push e as mensagens em segundo plano; as mensagens chegarão ao acender a tela.</string>
+    <string name="fw_screen_off_warn_title">Cortar a rede com a tela apagada?</string>
+    <string name="fw_screen_off_warn_text">Com esta opção, ao apagar a tela TODAS as apps ficam sem rede. Isso inclui as notificações push e as mensagens em segundo plano (WhatsApp, Telegram, e-mail…): você não receberá mensagens nem avisos até acender a tela. Use apenas se esse silêncio compensar a economia de bateria e dados.</string>
     <string name="fw_lan_card">Rede local</string>
     <string name="fw_lan_pick">Permitir configurar apps com acesso à rede local</string>
     <string name="fw_lan_pick_desc">Desligado, a rede local está bloqueada para TODAS as apps. Ligado, desbloqueia o chip «Rede local» por app na lista da Firewall para escolher que apps PODEM alcançá-la (10.x, 172.16-31.x, 192.168.x, 169.254.x). Só totalmente eficaz com iptables.</string>
@@ -464,7 +466,9 @@
     <string name="set_mode_offline">Offline (somente local)</string>
     <string name="set_mode_online">Online (somente nuvem)</string>
     <string name="set_upload_full">Enviar o arquivo completo se não houver registro</string>
-    <string name="set_upload_privacy">Privacidade: se nenhum serviço conhecer o arquivo, ele é enviado a um serviço de análise online (máx. 32 MB). Esses serviços podem compartilhar arquivos enviados com a comunidade de segurança e fabricantes de antivírus. Vale nos modos Dual/Online, para qualquer app, sem perguntar.</string>
+    <string name="set_upload_privacy">Desligado por padrão. Se você ativar e nenhum motor online conhecer um arquivo pelo seu hash, o AntiV enviará o arquivo COMPLETO (o APK ou arquivo analisado, até o limite de cada serviço) aos motores online ativados: Jotti, Dr.Web, ClamAV online ou SecureZZ, e/ou Koodous, VirusTotal, MetaDefender ou Kaspersky. Esses serviços podem guardá-lo e compartilhá-lo com a comunidade de segurança e fabricantes de antivírus. Vale nos modos Dual/Online, sem perguntar a cada vez.</string>
+    <string name="set_upload_confirm_title">Enviar arquivos completos aos motores online?</string>
+    <string name="set_upload_confirm_text">Você vai permitir que o AntiV envie o arquivo completo (não só o hash) aos motores online ativados —Jotti, Dr.Web, ClamAV online, SecureZZ, Koodous, VirusTotal, MetaDefender ou Kaspersky— quando nenhum o reconhecer pelo hash. Esses serviços podem guardar o arquivo e compartilhá-lo com a comunidade de segurança e fabricantes de antivírus. Não ative isto se você analisa arquivos privados ou de trabalho. Você pode desligar quando quiser.</string>
     <string name="set_sec_realtime">Proteção em tempo real</string>
     <string name="set_rt_online">Verificação online ao instalar/atualizar</string>
     <string name="set_rt_downloads">Vigiar todos os downloads</string>
@@ -759,4 +763,6 @@
     <string name="fw_diag_clear">Limpar</string>
     <string name="url_filter_err_dns_listener">Não foi possível abrir o resolvedor local do filtro (porta 5354): a regra de DNS foi removida e o filtro parou.</string>
     <string name="url_filter_err_rules_left">Não foi possível remover a regra de DNS do filtro. Será tentado de novo ao abrir a app; se continuar sem rede, reinicia.</string>
+    <string name="home_databases_loaded_fmt">%1$s de %2$s assinaturas carregadas de %3$d arquivos</string>
+    <string name="updates_file_loaded_fmt">%1$s: %2$s de %3$s carregadas</string>
 </resources>
