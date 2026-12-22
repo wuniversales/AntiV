@@ -91,25 +91,30 @@ fun UpdatesScreen() {
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    stringResource(R.string.updates_file_loaded_fmt, "main.cvd", Formatters.compactCount(meta.mainSigs.toLong()), Formatters.compactCount(maxOf(meta.mainSeen, meta.mainSigs).toLong())),
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    stringResource(R.string.updates_file_loaded_fmt, "daily.cvd", Formatters.compactCount(meta.dailySigs.toLong()), Formatters.compactCount(maxOf(meta.dailySeen, meta.dailySigs).toLong())),
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            // Versión y fecha de build REALES de cada base (cabecera
-            // ClamAV-VDB), con aviso de caducidad de daily.cvd: las mismas
-            // líneas que en Inicio, sin duplicar la lógica
+            // v1.4.4: una base por fila completa (main.cvd arriba, daily.cvd
+            // debajo, con linea fina entre ellas), cada una con sus firmas
+            // cargadas y las de la base. Antes iban las dos en la misma linea,
+            // una a cada lado.
             val dbInfos = com.antiv.app.ui.components.rememberDatabaseFileInfos(
                 includeCustom = settings.customDbUrl.isNotBlank(),
                 refreshKey = meta.lastUpdateAt to meta.signatures
             )
-            com.antiv.app.ui.components.DatabaseInfoLines(
-                dbInfos, settings.dbUpdateIntervalHours, nowMs
+            com.antiv.app.ui.components.DatabaseRows(
+                dbInfos,
+                loaded = mapOf(
+                    "main.cvd" to stringResource(
+                        R.string.updates_file_loaded_nofile_fmt,
+                        Formatters.compactCount(meta.mainSigs.toLong()),
+                        Formatters.compactCount(maxOf(meta.mainSeen, meta.mainSigs).toLong())
+                    ),
+                    "daily.cvd" to stringResource(
+                        R.string.updates_file_loaded_nofile_fmt,
+                        Formatters.compactCount(meta.dailySigs.toLong()),
+                        Formatters.compactCount(maxOf(meta.dailySeen, meta.dailySigs).toLong())
+                    )
+                ),
+                settings.dbUpdateIntervalHours,
+                nowMs
             )
             Text(
                 if (meta.lastUpdateAt > 0) {
