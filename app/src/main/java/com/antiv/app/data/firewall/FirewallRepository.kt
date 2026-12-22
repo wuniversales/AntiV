@@ -530,6 +530,11 @@ class FirewallRepository(
 
     /** Am/pm sobre una app con el runner del modo: null si todo fue bien. */
     fun shellActionBlocking(mode: String, action: String, pkg: String): String? = try {
+        // El paquete se interpola en una orden de shell privilegiada: se
+        // valida su forma antes (defensa ante reglas importadas/corruptas)
+        if (!com.antiv.app.engine.ShellSafety.isValidPackageName(pkg)) {
+            return "nombre de paquete no válido"
+        }
         val command = when (action) {
             "force_stop" -> "am force-stop $pkg"
             "disable" -> "pm disable-user --user 0 $pkg"
