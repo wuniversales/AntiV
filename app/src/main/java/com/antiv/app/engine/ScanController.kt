@@ -276,7 +276,7 @@ class ScanController(
                         severity = d.severity.name,
                         detectedAt = now,
                         verdictAt = d.provenance?.atMs ?: 0,
-                        verdictSource = d.provenance?.source?.name ?: 
+                        verdictSource = d.provenance?.source?.name ?: ""
                     )
                 }
                 ScanSession.publishExternal(
