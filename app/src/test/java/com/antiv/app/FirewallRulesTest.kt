@@ -179,7 +179,7 @@ class FirewallRulesTest {
     }
 
     @Test
-    fun `codificacion v2 - entrantes y salientes se descartan al leer (v1.4.0)`() {
+    fun `codificacion v2 - entrantes y salientes se descartan al leer (v140)`() {
         val original = listOf(
             FirewallRepository.AppRule(
                 1001, "com.servidor", "Servidor FTP",
