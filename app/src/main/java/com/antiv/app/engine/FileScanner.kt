@@ -61,9 +61,9 @@ object FileScanner {
         }
         val sha256Hex = sha256.digest().toHex()
         val all = LinkedHashSet<String>()
-        index.md5[md5.digest().toHex()]?.let { all.add(it) }
-        index.sha1[sha1.digest().toHex()]?.let { all.add(it) }
-        index.sha256[sha256Hex]?.let { all.add(it) }
+        index.lookupHash(md5.digest().toHex())?.let { all.add(it) }
+        index.lookupHash(sha1.digest().toHex())?.let { all.add(it) }
+        index.lookupHash(sha256Hex)?.let { all.add(it) }
         all.addAll(hits)
         FileScanOutcome(sha256Hex, all.take(MAX_DETECTIONS_PER_FILE))
         }
@@ -110,9 +110,9 @@ object FileScanner {
         // v1.3.1: UNA detección por FIRMA ÚNICA por archivo — antes, un patrón
         // que coincidía en varias posiciones se reportaba repetido ("20
         // amenazas" alternando dos firmas en el mismo APK)
-        index.md5[md5Hex]?.let { hits.add(it) }
-        index.sha1[sha1Hex]?.let { if (it !in hits && hits.size < MAX_DETECTIONS_PER_FILE) hits.add(it) }
-        index.sha256[sha256Hex]?.let { if (it !in hits && hits.size < MAX_DETECTIONS_PER_FILE) hits.add(it) }
+        index.lookupHash(md5Hex)?.let { hits.add(it) }
+        index.lookupHash(sha1Hex)?.let { if (it !in hits && hits.size < MAX_DETECTIONS_PER_FILE) hits.add(it) }
+        index.lookupHash(sha256Hex)?.let { if (it !in hits && hits.size < MAX_DETECTIONS_PER_FILE) hits.add(it) }
         if (bytes.isNotEmpty()) {
             PatternMatcher.scan(bytes, index.patterns) { name ->
                 if (name !in hits && hits.size < MAX_DETECTIONS_PER_FILE) hits.add(name)

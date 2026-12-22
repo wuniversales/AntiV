@@ -49,7 +49,9 @@ class RealtimeReceiver : BroadcastReceiver() {
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             "antiv_realtime_scan_$pkg",
-            ExistingWorkPolicy.KEEP,
+            // RONDA 2: KEEP descartaba el segundo escaneo si la app se
+            // actualizaba dos veces seguidas; APPEND_OR_REPLACE lo encola
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request
         )
     }

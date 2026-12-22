@@ -182,11 +182,14 @@ class VpnPacketsTest {
 
     @Test
     fun `la clave de flujo distingue familias y destinos`() {
-        val a = VpnPackets.flowKey(1234, v6("2606:4700:4700::1111"), 443)
-        val b = VpnPackets.flowKey(1234, v6("2606:4700:4700::1001"), 443)
-        val c = VpnPackets.flowKey(1234, v4("1.1.1.1"), 443)
-        val d = VpnPackets.flowKey(1235, v6("2606:4700:4700::1111"), 443)
-        assertEquals(a, VpnPackets.flowKey(1234, v6("2606:4700:4700::1111"), 443))
-        assertNotEquals(a, b); assertNotEquals(a, c); assertNotEquals(a, d)
+        val src = v6("fd75:616e:7469:76::3")
+        val a = VpnPackets.flowKey(1234, src, v6("2606:4700:4700::1111"), 443)
+        val b = VpnPackets.flowKey(1234, src, v6("2606:4700:4700::1001"), 443)
+        val c = VpnPackets.flowKey(1234, v4("10.111.222.2"), v4("1.1.1.1"), 443)
+        val d = VpnPackets.flowKey(1235, src, v6("2606:4700:4700::1111"), 443)
+        // RONDA 2: mismo puerto y destino, distinto origen = otro flujo
+        val e = VpnPackets.flowKey(1234, v6("fd75:616e:7469:76::4"), v6("2606:4700:4700::1111"), 443)
+        assertEquals(a, VpnPackets.flowKey(1234, src, v6("2606:4700:4700::1111"), 443))
+        assertNotEquals(a, b); assertNotEquals(a, c); assertNotEquals(a, d); assertNotEquals(a, e)
     }
 }

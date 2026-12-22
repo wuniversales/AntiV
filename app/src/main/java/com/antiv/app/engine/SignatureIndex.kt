@@ -29,9 +29,22 @@ class SignatureIndex private constructor(
     val patterns: List<HexPattern>,
     val infos: List<DatabaseInfo>,
     /** v1.3.14: firmas lógicas y con comodines de Android. */
-    val logical: LogicalIndex = LogicalIndex.EMPTY
+    val logical: LogicalIndex = LogicalIndex.EMPTY,
+    /** Índice en disco con TODAS las firmas hash de main.cvd (híbrido:
+     *  daily/custom en memoria, main consultable en disco sin RAM). */
+    val diskHashes: DiskHashIndex? = null
 ) {
-    val size: Int get() = md5.size + sha1.size + sha256.size + patterns.size + logical.size
+    val size: Int get() = md5.size + sha1.size + sha256.size + patterns.size +
+        logical.size + (diskHashes?.totalHashes ?: 0)
+
+    /** Busca un hash hex en memoria y, si no está, en el índice en disco. */
+    fun lookupHash(hashHex: String): String? {
+        val inMemory = when (hashHex.length) {
+            32 -> md5[hashHex]; 40 -> sha1[hashHex]; 64 -> sha256[hashHex]
+            else -> null
+        }
+        return inMemory ?: diskHashes?.lookup(hashHex)
+    }
     val isEmpty: Boolean get() = size == 0
 
     data class HexPattern(val name: String, val bytes: ByteArray)
@@ -50,6 +63,11 @@ class SignatureIndex private constructor(
     )
 
     class Builder(private val limits: LoadLimits = LoadLimits()) {
+        /** Si no es null, los hashes van a este sumidero (índice en disco de
+         *  main.cvd) en vez de a los mapas en memoria con topes. Se activa
+         *  solo durante el parseo de main.cvd; patrones y lógicas siguen
+         *  en memoria como siempre. */
+        var hashSink: ((name: String, hash: String) -> Unit)? = null
         val md5 = LinkedHashMap<String, String>()
         val sha1 = LinkedHashMap<String, String>()
         val sha256 = LinkedHashMap<String, String>()
@@ -73,6 +91,7 @@ class SignatureIndex private constructor(
 
         /** Firmas lógicas/con comodines de Android (pocas: ~300 en las bases reales). */
         fun addLogical(sig: LogicalSig) {
+            if (sig.name in ignored) return
             seenSignatures++
             if (logical.size < MAX_LOGICAL) logical.add(sig)
         }
@@ -90,6 +109,7 @@ class SignatureIndex private constructor(
         private val lowSha1 = ArrayDeque<String>()
         private val lowSha256 = ArrayDeque<String>()
         private val lowPatterns = ArrayDeque<Int>()
+        private val patternIndexByHex = HashMap<String, Int>()
 
         /** ¿Cabe [name] en una categoría con [size] firmas y tope [limit],
          *  expulsando una de prioridad baja si hace falta? Devuelve la clave
@@ -131,7 +151,9 @@ class SignatureIndex private constructor(
                 64 -> Triple(sha256, limits.maxSha256, lowSha256)
                 else -> return
             }
+            if (name in ignored) return
             seenSignatures++
+            hashSink?.let { it(name, hash); return }
             val existing = map[hash]
             if (existing != null) {
                 // Mismo hash con nombre más relevante (p. ej. Android frente
@@ -164,10 +186,22 @@ class SignatureIndex private constructor(
                 bytes[i] = ((high shl 4) or low).toByte()
             }
             if (!ok || bytes.size > limits.maxPatternBytes || bytes.isEmpty()) return
+            if (name in ignored) return
             seenSignatures++
             val pattern = SignatureIndex.HexPattern(name, bytes)
+            // RONDA 2: deduplicar patrones por bytes (daily y main comparten
+            // muchos; ocupaban huecos de los 15.000 y duplicaban detecciones)
+            val hexKey = hex.lowercase()
+            val dupIdx = patternIndexByHex[hexKey]
+            if (dupIdx != null && dupIdx in patterns.indices) {
+                if (relevance(name) > relevance(patterns[dupIdx].name)) {
+                    patterns[dupIdx] = pattern
+                }
+                return
+            }
             if (patterns.size < limits.maxPatterns) {
                 if (relevance(name) == 0) lowPatterns.addLast(patterns.size)
+                patternIndexByHex[hexKey] = patterns.size
                 patterns.add(pattern)
                 return
             }
@@ -175,19 +209,24 @@ class SignatureIndex private constructor(
                 while (lowPatterns.isNotEmpty()) {
                     val victim = lowPatterns.removeFirst()
                     if (victim in patterns.indices && relevance(patterns[victim].name) == 0) {
+                        patternIndexByHex.remove(
+                            patterns[victim].bytes.joinToString("") { "%02x".format(it) }
+                        )
                         patterns[victim] = pattern // sustitución en el sitio: mismo tamaño
+                        patternIndexByHex[hexKey] = victim
                         return
                     }
                 }
             }
             if (isAndroid(name) && patterns.size < limits.maxPatterns + ANDROID_EXTRA) {
+                patternIndexByHex[hexKey] = patterns.size
                 patterns.add(pattern)
             }
         }
 
         fun addInfo(info: DatabaseInfo) { infos.add(info) }
 
-        fun build(): SignatureIndex {
+        fun build(diskHashes: DiskHashIndex? = null): SignatureIndex {
             if (ignored.isNotEmpty()) {
                 md5.values.removeAll(ignored)
                 sha1.values.removeAll(ignored)
@@ -195,7 +234,13 @@ class SignatureIndex private constructor(
                 patterns.removeAll { it.name in ignored }
                 logical.removeAll { it.name in ignored }
             }
-            return SignatureIndex(md5, sha1, sha256, patterns, infos, if (logical.isEmpty()) LogicalIndex.EMPTY else LogicalIndex(logical.toList()))
+            // copias: seguir usando el builder no debe mutar el índice vivo
+            return SignatureIndex(
+                HashMap(md5), HashMap(sha1), HashMap(sha256),
+                patterns.toList(), infos.toList(),
+                if (logical.isEmpty()) LogicalIndex.EMPTY else LogicalIndex(logical.toList()),
+                diskHashes
+            )
         }
     }
 
@@ -214,7 +259,12 @@ class SignatureIndex private constructor(
         /** ¿El nombre de firma es de Android (Andr.*, PUA.Andr.*, *.Android.*)? */
         fun isAndroidSig(name: String): Boolean {
             val n = name.lowercase()
-            return n.startsWith("andr") || n.startsWith("pua.andr") || n.contains("android.")
+            // RONDA 2: por tokens; «Andromeda.*» ya no es Android y
+            // «Trojan.AndroidOS.*» sí
+            return n.startsWith("andr.") || n.startsWith("andr_") ||
+                n.startsWith("pua.andr.") || n.contains(".android.") ||
+                n.contains(".androidos.") || n.startsWith("android.") ||
+                n.startsWith("androidos.")
         }
 
         /**
@@ -241,9 +291,12 @@ class SignatureIndex private constructor(
                 "java.", "js.", "javascript", "html", "doc.", "pdf.", "rtf.",
                 "unix.", "linux.", "elf.", "script", "php.", "perl", "python",
                 "trojan.", "worm.", "pua.", "adware", "riskware", "exploit",
-                "phishing", "eicar", "test"
+                "phishing", "eicar"
             )
             if (crossPlatform.any { n.startsWith(it) || n.contains(it) }) return 2
+            // «test»/«script» solo como token (Latest.*, *.Description* no)
+            val tokens = n.split('.', '_', '-')
+            if ("test" in tokens || "script" in tokens) return 2
             return 1
         }
 
@@ -571,6 +624,10 @@ object CvdParser {
                     val name = fields[0]
                     if (name.isEmpty()) continue
                     if (fields[1].trim() != "0") continue
+                    // RONDA 2: offset concreto (número, EP+n, EOF-n…) no se
+                    // carga como «en cualquier posición»: eso daba falsos
+                    // positivos donde ClamAV no detectaría. Solo "*".
+                    if (fields[2].trim() != "*") continue
                     val hex = fields.drop(2).firstOrNull {
                         it.length in 16..128 && it.isHexString()
                     }?.lowercase()

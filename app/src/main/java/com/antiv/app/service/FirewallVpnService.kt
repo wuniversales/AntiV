@@ -704,8 +704,12 @@ class FirewallVpnService : VpnService() {
             // los REJECT de red local y sin el salto, y nadie se enteraba (fue
             // lo que paso en el movil de Jonatan con 23 apps marcadas).
             val chain = FirewallRepository.IPTABLES_CHAIN
+            // RONDA 2 (crítico): aquí había un segundo `iptables -F` que
+            // vaciaba la cadena DESPUÉS de añadir los REJECT por UID: las
+            // apps bloqueadas quedaban libres en IPv4. Solo se asegura que
+            // la cadena existe; el vaciado es el de la primera tanda.
             r.runCommand(
-                "iptables -w -N $chain 2>/dev/null || true; iptables -w -F $chain && echo FW_CLEAN"
+                "iptables -w -N $chain 2>/dev/null || true; echo FW_CLEAN"
             )
             // respuestas a conexiones iniciadas desde fuera (servidor local)
             r.runCommand(
@@ -774,31 +778,41 @@ class FirewallVpnService : VpnService() {
                     return sb.toString()
                 }
                 r.runCommand(discCmd("iptables", listOf("255.255.255.255", "224.0.0.0/4")))
-                r.runCommand(discCmd("ip6tables", listOf("ff00::/8")))
+                // el descubrimiento IPv6 se añade tras construir la cadena
+                // v6 (antes lo borraba el -F de esa construcción)
             }
-            // v1.3.42 (fix accesos locales): IPv6. El bloqueo saliente solo
-            // existia en iptables, asi que cualquier app seguia llegando a la
-            // red local por fe80::/fc00:: sin cortarse. Misma cadena, misma
-            // lista blanca por app y mismo REJECT.
-            if (lanEnforce) {
+            // RONDA 2 (crítico): la cadena IPv6 se construye SIEMPRE, no
+            // solo con LAN: antes no había REJECT por UID en IPv6 global y
+            // una app bloqueada salía por 2000::/3 aunque IPv4 estuviera
+            // cortado. Orden: REJECT por UID → ESTABLISHED → tether/LAN.
+            run {
                 val v6Ranges = listOf("fe80::/10", "fc00::/7")
                 r.runCommand(
                     "ip6tables -w -N $chain 2>/dev/null || true; ip6tables -w -F $chain && echo FW6_CLEAN"
                 )
-                r.runCommand(
-                    "ip6tables -w -A $chain -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT 2>/dev/null || true"
-                )
                 val v6Rules = ArrayList<String>()
+                for (uid in blocked) {
+                    v6Rules += " " + oIface + "-m owner --uid-owner $uid -j REJECT"
+                }
+                v6Rules += " -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT"
                 if (settings.firewallTether) {
                     for (iface in FirewallRepository.TETHER_IFACES) v6Rules += " -o $iface -j ACCEPT"
                 }
-                if (settings.firewallLanPick) {
+                if (lanEnforce && settings.firewallLanPick) {
                     for (uid in lanUids) {
                         for (range in v6Ranges) v6Rules += " -m owner --uid-owner $uid -d $range -j ACCEPT"
                     }
                 }
-                for (range in v6Ranges) v6Rules += " -m owner --uid-owner $self -d $range -j ACCEPT"
-                for (range in v6Ranges) v6Rules += " -d $range -j REJECT"
+                if (lanEnforce) {
+                    for (range in v6Ranges) v6Rules += " -m owner --uid-owner $self -d $range -j ACCEPT"
+                    for (range in v6Ranges) v6Rules += " -d $range -j REJECT"
+                    // descubrimiento multicast IPv6 (tras el vaciado)
+                    for (uid in lanUids) {
+                        v6Rules += " -m owner --uid-owner $uid -d ff00::/8 -j ACCEPT"
+                    }
+                    v6Rules += " -m owner --uid-owner $self -d ff00::/8 -j ACCEPT"
+                    v6Rules += " -m owner --uid-owner 10000-2147483647 -d ff00::/8 -j DROP"
+                }
                 var v6err: String? = null
                 for (batch in v6Rules.chunked(12)) {
                     val cmd = batch.joinToString(" && ") { "ip6tables -w -A $chain$it" } + " && echo FW6_OK"

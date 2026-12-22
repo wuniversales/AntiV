@@ -168,8 +168,10 @@ class UrlFilterRepository(
 
     /** Carga las listas desde la caché de disco si aún no están en memoria. */
     suspend fun ensureLoaded() = withContext(Dispatchers.IO) {
-        if (blocked.isEmpty()) loadFromCache()
         val settings = settingsRepository.settings.first()
+        // RONDA 2: cargar solo las listas ACTIVAS; una lista apagada
+        // seguía bloqueando desde su caché en disco
+        if (blocked.isEmpty()) loadFromCache(activeUrls(settings))
         updateWhitelist(settings.urlFilterWhitelist)
         updateBlacklist(settings.urlFilterBlacklist)
     }
@@ -196,21 +198,12 @@ class UrlFilterRepository(
         withContext(Dispatchers.IO) {
         lock.withLock {
             val settings = settingsRepository.settings.first()
-            val urls = buildList {
-                // FIX v1.2.0: la lista base (anuncios) solo entra con su
-                // interruptor encendido — antes "Bloquear anuncios" era el
-                // interruptor MAESTRO de la protección: al apagarlo moría
-                // TODO el filtrado aunque "Bloquear pornografía" estuviera
-                // encendida (informe del usuario)
-                if (settings.urlFilterAds) add(adsUrl(settings.urlFilterAdsLevel))
-                if (settings.urlFilterPorn) add(pornUrl(settings.urlFilterPornLevel))
-                settings.urlFilterCustomUrls.forEach { add(it) }
-            }
+            val urls = activeUrls(settings)
             if (urls.isEmpty()) {
                 // Ningún filtro activo: se avisa en la tarjeta de Protección
                 // y el servicio queda sin listas (no bloquea nada)
                 setLastError(context.getString(R.string.url_filter_no_lists))
-                loadFromCache()
+                blocked = emptySet(); allowed = emptySet()
                 return@withContext ArrayList()
             }
             val failures = ArrayList<String>()
@@ -234,12 +227,14 @@ class UrlFilterRepository(
                     if (result.blocked.isEmpty() && result.allowed.isEmpty()) {
                         failures.add("$url: sin reglas reconocibles")
                     } else {
-                        File(filterDir(), UrlFilterParser.fileNameFor(url))
-                            .writeText(result.blocked.sorted().joinToString("\n"))
-                        // Excepciones @@: también a disco (antes se perdían
-                        // y los dominios exceptuados se bloqueaban igual)
-                        File(filterDir(), UrlFilterParser.allowFileNameFor(url))
-                            .writeText(result.allowed.sorted().joinToString("\n"))
+                        writeCacheAtomic(
+                            File(filterDir(), UrlFilterParser.fileNameFor(url)),
+                            result.blocked.sorted().joinToString("\n")
+                        )
+                        writeCacheAtomic(
+                            File(filterDir(), UrlFilterParser.allowFileNameFor(url)),
+                            result.allowed.sorted().joinToString("\n")
+                        )
                         // Fecha por lista (base, pornografia, personalizadas)
                         if (url == adsUrl(settings.urlFilterAdsLevel) && settings.urlFilterAds) baseUpdate = System.currentTimeMillis()
                         else if (url == pornUrl(settings.urlFilterPornLevel) && settings.urlFilterPorn) pornUpdate = System.currentTimeMillis()
@@ -260,7 +255,7 @@ class UrlFilterRepository(
             filterDir().listFiles()?.forEach { f ->
                 if (f.name.endsWith(".txt") && f.name !in keep) f.delete()
             }
-            loadFromCache()
+            loadFromCache(urls)
             updateWhitelist(settings.urlFilterWhitelist)
             updateBlacklist(settings.urlFilterBlacklist)
             val count = (blocked.size + allowed.size).toLong()
@@ -366,18 +361,37 @@ class UrlFilterRepository(
 
     private fun filterDir(): File = File(context.filesDir, "urlfilter").apply { mkdirs() }
 
-    private fun loadFromCache() {
+    /** Escritura atómica: si el proceso muere a mitad, la caché vieja queda intacta. */
+    private fun writeCacheAtomic(target: File, text: String) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            target.writeText(text)
+            tmp.delete()
+        }
+    }
+
+    private fun activeUrls(settings: com.antiv.app.data.settings.AppSettings): List<String> = buildList {
+        if (settings.urlFilterAds) add(adsUrl(settings.urlFilterAdsLevel))
+        if (settings.urlFilterPorn) add(pornUrl(settings.urlFilterPornLevel))
+        settings.urlFilterCustomUrls.forEach { add(it) }
+    }
+
+    private fun loadFromCache(activeUrls: List<String>) {
+        val keep = activeUrls.flatMap {
+            listOf(UrlFilterParser.fileNameFor(it), UrlFilterParser.allowFileNameFor(it))
+        }.toSet()
         val blockedAll = HashSet<String>()
         val allowedAll = HashSet<String>()
         // FIX v1.1.20: la caché se escribe en formato PLANO (un dominio por
         // línea, tal y como sale de UrlFilterParser.parse al descargar);
         // releerla con el parser ABP devolvía SIEMPRE vacío: por eso
         // "Dominios: 0" y "las listas llegaron vacías" tras cada refresco
-        filterDir().listFiles { f -> f.name.startsWith("filter_") && f.name.endsWith(".txt") }
+        filterDir().listFiles { f -> f.name in keep && f.name.startsWith("filter_") }
             ?.forEach { f ->
                 blockedAll.addAll(UrlFilterParser.parsePlainDomains(f.readText()))
             }
-        filterDir().listFiles { f -> f.name.startsWith("allow_") && f.name.endsWith(".txt") }
+        filterDir().listFiles { f -> f.name in keep && f.name.startsWith("allow_") }
             ?.forEach { f ->
                 allowedAll.addAll(UrlFilterParser.parsePlainDomains(f.readText()))
             }

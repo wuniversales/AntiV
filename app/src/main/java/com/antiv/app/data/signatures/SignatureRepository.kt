@@ -2,6 +2,7 @@ package com.antiv.app.data.signatures
 
 import android.content.Context
 import com.antiv.app.engine.CvdParser
+import com.antiv.app.engine.DiskHashIndex
 import com.antiv.app.engine.SignatureIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,9 +18,11 @@ import java.io.File
 /**
  * Carga y mantiene el índice de firmas ClamAV en memoria.
  *
- * Orden de carga y límites: daily.cvd completa (amenazas recientes), después
- * custom.cvd completa y por último main.cvd recortada (las bases completas de
- * ClamAV superan los ~1.6M de firmas, demasiado para el heap de un móvil).
+ * Orden de carga: daily.cvd y custom.cvd completas en memoria; main.cvd en
+ * índice de hashes EN DISCO (todas sus firmas hash consultables sin RAM,
+ * generado una vez por versión de main) con sus patrones/lógicas en memoria
+ * con topes. Si el índice en disco falta y no se puede generar, respaldo:
+ * main.cvd en memoria recortada y priorizada como antes.
  */
 class SignatureRepository(private val context: Context) {
 
@@ -104,19 +107,54 @@ class SignatureRepository(private val context: Context) {
                 customSeen = it.signatures; custom = builder.currentSize - before
             }
         }
+        var diskHashes: DiskHashIndex? = null
+        var seenAdjustment = 0
         if (mainFile().exists()) {
             val before = builder.currentSize
-            CvdParser.parse(mainFile(), "main.cvd", builder)?.let {
-                mainSeen = it.signatures; main = builder.currentSize - before
+            val fingerprint = DiskHashIndex.fingerprintOf(mainFile())
+            val indexFile = File(databaseDir(), "main-hashes.idx")
+            val existing = DiskHashIndex.open(indexFile, fingerprint)
+            if (existing != null) {
+                // Índice válido: los hashes de main ya están en disco; el
+                // parseo solo aporta patrones/lógicas y el conteo leído.
+                builder.hashSink = { _, _ -> }
+                CvdParser.parse(mainFile(), "main.cvd", builder)?.let {
+                    mainSeen = it.signatures
+                }
+                builder.hashSink = null
+                diskHashes = existing
+                main = existing.totalHashes + (builder.currentSize - before)
+            } else {
+                // Generar el índice durante el parseo (ordenación externa).
+                val collector = DiskHashIndex.Collector(databaseDir())
+                builder.hashSink = collector::add
+                val parsed = CvdParser.parse(mainFile(), "main.cvd", builder)
+                builder.hashSink = null
+                if (parsed != null) {
+                    mainSeen = parsed.signatures
+                    diskHashes = collector.finish(indexFile, fingerprint, builder.ignored)
+                } else {
+                    collector.abort()
+                }
+                if (diskHashes != null) {
+                    main = diskHashes.totalHashes + (builder.currentSize - before)
+                } else {
+                    // Respaldo: main en memoria con topes priorizados.
+                    // (Patrones/lógicas ya cargados; el reparseo los deduplica
+                    // y solo añade los hashes que quepan.)
+                    seenAdjustment = mainSeen
+                    CvdParser.parse(mainFile(), "main.cvd", builder)
+                    main = builder.currentSize - before
+                }
             }
         }
-        val index = builder.build()
+        val index = builder.build(diskHashes)
         if (index.isEmpty) {
             cached = null
             return@withLock null
         }
         cached = index
-        saveMeta(index.size, builder.seenSignatures, main, daily, custom, mainSeen, dailySeen, customSeen)
+        saveMeta(index.size, builder.seenSignatures - seenAdjustment, main, daily, custom, mainSeen, dailySeen, customSeen)
         index
     }
 

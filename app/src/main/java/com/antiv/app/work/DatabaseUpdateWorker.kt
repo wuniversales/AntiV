@@ -21,6 +21,8 @@ import java.util.concurrent.TimeUnit
 import com.antiv.app.notifications.Notifier
 import com.antiv.app.util.Formatters
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Descarga main.cvd y daily.cvd de ClamAV y recarga el motor de firmas.
@@ -32,6 +34,13 @@ class DatabaseUpdateWorker(appContext: Context, params: WorkerParameters) :
     CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        // RONDA 2: manual, periódica y reintento son trabajos únicos
+        // distintos y podían descargar a la vez sobre los mismos .part.
+        // Una sola descarga por proceso; las demás esperan su turno.
+        return downloadMutex.withLock { doWorkLocked() }
+    }
+
+    private suspend fun doWorkLocked(): Result {
         try {
             setForeground(getForegroundInfo())
         } catch (_: Throwable) {
@@ -204,6 +213,7 @@ class DatabaseUpdateWorker(appContext: Context, params: WorkerParameters) :
     companion object {
         /** Etiqueta común de toda descarga de bases (manual, reintento, programada). */
         const val TAG = "DatabaseUpdateWorker"
+        private val downloadMutex = Mutex()
 
         /** v1.3.6: nombre único del trabajo PERIÓDICO (solo observa la UI). */
         const val PERIODIC_UNIQUE_NAME = "antiv_db_update"
