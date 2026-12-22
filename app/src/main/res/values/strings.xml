@@ -882,6 +882,10 @@
     <string name="db_info_fmt">%1$s · version %2$s · built %3$s · %4$s signatures in the database</string>
     <string name="db_info_no_header_fmt">%1$s · no version header · file dated %2$s</string>
     <string name="db_info_date_unknown">unknown date</string>
+    <string name="updates_file_loaded_nofile_fmt">%1$s of %2$s loaded</string>
+    <string name="db_info_nofile_fmt">version %1$s · built %2$s · %3$s signatures in the database</string>
+    <string name="db_info_nofile_no_header_fmt">no version header · file dated %1$s</string>
+    <string name="health_db_missing_nofile_fmt">Not downloaded</string>
     <string name="lan_title">Share databases over local network</string>
     <string name="lan_desc">Share the original signed ClamAV files with your other AntiV devices on the same Wi-Fi. The receiving device verifies the ClamAV signature, never accepts an older version and never trusts the sender. custom.cvd and cdiff-repacked databases are not shared.</string>
     <string name="lan_enable">Enable local sharing</string>
