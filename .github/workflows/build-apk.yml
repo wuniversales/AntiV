@@ -7,9 +7,14 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publicar release latest con el APK firmado'
+        type: boolean
+        default: false
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: apk-${{ github.ref }}
@@ -75,6 +80,14 @@ jobs:
             echo "Este APK no esta firmado: no se instala encima de una version firmada." >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Huella del certificado
+        run: |
+          for f in app/build/outputs/apk/release/*.apk; do
+            echo "### $f" >> "$GITHUB_STEP_SUMMARY"
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$f" >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+            "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs "$f" 2>&1 || true
+          done
+
       - name: Guardar el APK como artefacto
         uses: actions/upload-artifact@v4
         with:
@@ -88,3 +101,12 @@ jobs:
         if: always()
         run: |
           rm -f antiv-release.jks release-signing.properties
+
+      - name: Publicar release latest
+        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish_release == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "Publicando $APK"
+          gh release create 1.4.1-b92 "$APK" --title "AntiV 1.4.1-b92" --latest --notes "Compilacion firmada desde main ($GITHUB_SHA). Incluye: IPv6 en el tunel compartido (cortafuegos + filtro DNS), prioridad de firmas Android al recortar las bases, escaneo de patrones hex por bloques, excepciones @@ de las listas de filtros, validacion del nombre de paquete antes de las ordenes privilegiadas y banner de Android TV. Cambios de comportamiento: subir archivo completo pasa a estar apagado por defecto (con aviso), y aviso al cortar la red con la pantalla apagada."
