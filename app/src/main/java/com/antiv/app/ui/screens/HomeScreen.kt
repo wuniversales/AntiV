@@ -385,8 +385,9 @@ fun HomeScreen(
                 if (meta.signatures > 0) {
                     Text(
                         stringResource(
-                            R.string.home_databases_info_fmt,
+                            R.string.home_databases_loaded_fmt,
                             Formatters.compactCount(meta.signatures.toLong()),
+                            Formatters.compactCount(maxOf(meta.signaturesSeen, meta.signatures).toLong()),
                             listOf(meta.mainSigs, meta.dailySigs, meta.customSigs).count { it > 0 }
                         ),
                         style = MaterialTheme.typography.bodyMedium
