@@ -64,7 +64,10 @@ fun HomeScreen(
     onOpenScan: () -> Unit,
     onOpenUpdates: () -> Unit,
     onOpenHistory: () -> Unit = {},
-    onOpenPending: () -> Unit = {}
+    onOpenPending: () -> Unit = {},
+    // Salud accionable: navegar a la ruta exacta del problema (pestaña o
+    // sub-pantalla de ajustes; la sección la pide NavigationBus)
+    onOpenRoute: (String) -> Unit = {}
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val signatureRepository = ServiceLocator.signatureRepository
@@ -89,6 +92,51 @@ fun HomeScreen(
     val updateActivity = com.antiv.app.ui.components.rememberUpdateActivity(context)
     val dbUpdating = updateActivity.active
     val nowMs = rememberUpdateRetryClock(settings.updateRetryAt, context)
+
+    // Fecha/versión REAL de cada base (cabecera ClamAV-VDB) y salud
+    // accionable: solo estado que la app conoce (archivos, ajustes,
+    // servicios en memoria), cada problema con enlace a su ajuste exacto.
+    val dbInfos = com.antiv.app.ui.components.rememberDatabaseFileInfos(
+        includeCustom = settings.customDbUrl.isNotBlank(),
+        refreshKey = meta.lastUpdateAt to meta.signatures
+    )
+    val fwState by ServiceLocator.firewallRepository.state.collectAsStateWithLifecycle()
+    val urlDiag by ServiceLocator.urlFilterRepository.diag.collectAsStateWithLifecycle()
+    val healthIssues = if (dbInfos.isEmpty()) emptyList() else {
+        fun info(name: String) = dbInfos.firstOrNull { it.name == name }
+            ?: com.antiv.app.data.DatabaseFileInfo(name, false, null, 0L)
+        com.antiv.app.data.HealthCheck.evaluate(
+            com.antiv.app.data.HealthInput(
+                main = info("main.cvd"),
+                daily = info("daily.cvd"),
+                custom = info("custom.cvd"),
+                customDbConfigured = settings.customDbUrl.isNotBlank(),
+                updateIntervalHours = settings.dbUpdateIntervalHours,
+                clamavEnabled = settings.clamavEnabled,
+                scanMode = settings.scanMode,
+                onlineEngines = listOf(
+                    com.antiv.app.data.OnlineEngineState("Koodous", settings.koodousEnabled, true, settings.koodousToken.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("VirusTotal", settings.virusTotalEnabled, true, settings.virusTotalApiKey.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("MetaDefender", settings.metaDefenderEnabled, true, settings.metaDefenderKey.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("Kaspersky", settings.kasperskyEnabled, true, settings.kasperskyKey.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("MalwareBazaar", settings.malwareBazaarEnabled, true, settings.malwareBazaarKey.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("Safe Browsing", settings.safeBrowsingEnabled, true, settings.safeBrowsingKey.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("SecureZZ", settings.securezzEnabled, true, settings.securezzEmail.isNotBlank() && settings.securezzPass.isNotBlank()),
+                    com.antiv.app.data.OnlineEngineState("NordVPN", settings.nordVpnEnabled, false, true),
+                    com.antiv.app.data.OnlineEngineState("Jotti", settings.jottiEnabled, false, true),
+                    com.antiv.app.data.OnlineEngineState("Dr.Web", settings.drWebEnabled, false, true),
+                    com.antiv.app.data.OnlineEngineState("ClamAV online", settings.clamAvOnlineEnabled, false, true)
+                ),
+                firewallEnabled = settings.firewallEnabled,
+                firewallRunning = fwState.running,
+                urlFilterEnabled = settings.urlFilterEnabled,
+                urlFilterActiveMode = urlDiag.activeMode,
+                urlFilterDomainsCount = settings.urlFilterDomainsCount,
+                urlFilterLastUpdateMs = settings.urlFilterLastUpdate,
+                nowMs = nowMs
+            )
+        )
+    }
 
     val attention = pendingCount > 0
     // v1.4.2: "Protegido" solo si alguna protección está activa; sin amenazas pero con
@@ -372,6 +420,13 @@ fun HomeScreen(
             }
         }
 
+        // Salud accionable: problemas reales con enlace al ajuste exacto.
+        // Hasta leer las cabeceras (dbInfos vacío) no se pinta: un "sin
+        // problemas" provisional sería mentira si luego aparece uno.
+        if (dbInfos.isNotEmpty()) {
+            com.antiv.app.ui.components.HealthCard(healthIssues, onOpenRoute)
+        }
+
         Card(modifier = Modifier.fillMaxWidth().tvRevealUnit()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -399,6 +454,11 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                // Versión y fecha de build REALES de cada base (cabecera
+                // ClamAV-VDB), con aviso si daily.cvd está caducada
+                com.antiv.app.ui.components.DatabaseInfoLines(
+                    dbInfos, settings.dbUpdateIntervalHours, nowMs
+                )
                 Text(
                     if (meta.lastUpdateAt > 0) {
                         stringResource(R.string.home_last_update_fmt, Formatters.dateTime(meta.lastUpdateAt))

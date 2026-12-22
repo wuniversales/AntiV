@@ -17,4 +17,11 @@ object NavigationBus {
      * de resultado y volver a mostrar todas las opciones de análisis.
      */
     val scanTabReselects = MutableStateFlow(0)
+
+    /**
+     * Salud accionable (Inicio): título exacto de la sección de ajustes a
+     * la que hay que hacer scroll al llegar (p. ej. "🌐 Motores en línea").
+     * SectionCard lo consume una vez cuando su título coincide.
+     */
+    val requestedSection = MutableStateFlow<String?>(null)
 }

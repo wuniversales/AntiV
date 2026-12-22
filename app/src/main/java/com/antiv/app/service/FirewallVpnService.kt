@@ -557,10 +557,21 @@ class FirewallVpnService : VpnService() {
                     .forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
                 selfPkgs.forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
             } else {
-                // túnel SOLO con las apps bloqueadas (el resto ni entra)
+                // túnel SOLO con las apps bloqueadas (el resto ni entra).
+                // RONDA 3: si ningún paquete entra en allowed, Android
+                // interpreta la lista vacía como «todas las apps» y el
+                // drop loop tiraría el tráfico de todo el dispositivo:
+                // abortar. Tampoco mezclar disallowed (lanza excepción).
+                var allowedAdded = 0
                 blockedUids.flatMap { uid -> pkgsOf(uid) }
-                    .forEach { pkg -> runCatching { builder.addAllowedApplication(pkg) } }
-                selfPkgs.forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
+                    .forEach { pkg ->
+                        runCatching { builder.addAllowedApplication(pkg) }
+                            .onSuccess { allowedAdded++ }
+                    }
+                if (blockedUids.isNotEmpty() && allowedAdded == 0) {
+                    repository.setLastError(getString(R.string.fw_err_vpn))
+                    return false
+                }
             }
             val vpn = try {
                 builder.establish()
@@ -1140,21 +1151,31 @@ class FirewallVpnService : VpnService() {
                     )
                 }.map { it.uid }.toSet()
             } else {
-                appliedPolicyUids
+                appliedPolicyUids + (PolicyRegistry.load(filesDir)?.uids ?: emptySet())
             }
+            // RONDA 3: registro persistente ANTES de aplicar y reaplicación
+            // por diferencia (antes: retirar todo y volver a poner =
+            // ventana fail-open en cada cambio de reglas)
+            if (add) PolicyRegistry.save(filesDir, PolicyRegistry.Entry(backend, uids = targets))
             var ok = true
             for (uid in targets) {
                 val cmd = if (add) {
                     "cmd netpolicy add restrict-background-blacklist $uid && echo NPM_OK"
                 } else {
-                    // si el UID ya no estaba en la lista, el remove falla: no
-                    // es un error para nosotros
                     "cmd netpolicy remove restrict-background-blacklist $uid 2>/dev/null; echo NPM_DONE"
                 }
                 val out = r.runCommand(cmd).orEmpty()
                 if (add && !out.contains("NPM_OK")) ok = false
             }
-            appliedPolicyUids = if (add) targets else emptySet()
+            if (add) {
+                for (uid in appliedPolicyUids - targets) {
+                    r.runCommand("cmd netpolicy remove restrict-background-blacklist $uid 2>/dev/null; echo NPM_DONE")
+                }
+                appliedPolicyUids = targets
+            } else {
+                appliedPolicyUids = emptySet()
+                PolicyRegistry.clear(filesDir)
+            }
             return ok
         }
 
@@ -1176,14 +1197,23 @@ class FirewallVpnService : VpnService() {
                     .getOrDefault(emptyList())
             }.toSet()
         } else {
-            appliedPolicyPkgs
+            appliedPolicyPkgs + (PolicyRegistry.load(filesDir)?.pkgs ?: emptySet())
         }
+        if (add) PolicyRegistry.save(filesDir, PolicyRegistry.Entry(backend, pkgs = targets))
         var ok = true
         for (pkg in targets) {
             if (add && !setPackageNetworking(r, pkg, enabled = false)) ok = false
             if (!add) setPackageNetworking(r, pkg, enabled = true)
         }
-        appliedPolicyPkgs = if (add) targets else emptySet()
+        if (add) {
+            for (pkg in appliedPolicyPkgs - targets) {
+                setPackageNetworking(r, pkg, enabled = true)
+            }
+            appliedPolicyPkgs = targets
+        } else {
+            appliedPolicyPkgs = emptySet()
+            PolicyRegistry.clear(filesDir)
+        }
         return ok
     }
 
@@ -1317,7 +1347,8 @@ class FirewallVpnService : VpnService() {
             // v1.3.3: regla nueva o cambio relevante → reponer políticas
             if (backend == BACKEND_CONNMGR || backend == BACKEND_NPM) {
                 ServiceLocator.firewallRepository.loadRulesBlocking()
-                applyPolicyRules(add = false)
+                // RONDA 3: por diferencia, sin retirar todo primero
+                // (ventana fail-open en cada cambio de reglas)
                 val ok = applyPolicyRules(add = true)
                 ServiceLocator.firewallRepository.setLastError(
                     if (ok) null else getString(R.string.fw_err_policy)

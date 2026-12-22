@@ -22,6 +22,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.antiv.app.R
 import com.antiv.app.engine.EngineOutcome
+import com.antiv.app.engine.VerdictProvenance
+import com.antiv.app.engine.VerdictSource
 import com.antiv.app.ui.icons.Cloud
 import com.antiv.app.ui.icons.CloudOff
 import com.antiv.app.ui.icons.Shield
@@ -68,26 +70,43 @@ fun EngineReportCards(cards: List<EngineReportCard>) {
                         )
                     }
                     card.rows.forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                row.name,
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                engineOutcomeText(row.outcome),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (row.outcome?.kind == EngineOutcome.Kind.DETECTED) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    row.name,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    engineOutcomeText(row.outcome),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (row.outcome?.kind == EngineOutcome.Kind.DETECTED) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            // Procedencia del veredicto online: cuándo lo dio
+                            // el motor y si vino de la caché o de consulta
+                            // nueva (en cola: desde cuándo y que se re-consultará)
+                            val outcome = row.outcome
+                            outcome?.provenance?.let { prov ->
+                                Text(
+                                    verdictProvenanceText(
+                                        prov,
+                                        pending = outcome.kind == EngineOutcome.Kind.PENDING ||
+                                            outcome.kind == EngineOutcome.Kind.UPLOADED
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -98,6 +117,25 @@ fun EngineReportCards(cards: List<EngineReportCard>) {
 
 /** ClamAV es el único motor local (offline); el resto consulta en la nube. */
 private fun isOfflineEngine(name: String): Boolean = name == "ClamAV"
+
+/**
+ * Línea de procedencia de un veredicto online («Veredicto en caché · 22 dic
+ * 2026, 16:05»). El motor ya consta en la tarjeta/chip que la acompaña.
+ * [pending]: la subida sigue en cola y se re-consultará en segundo plano.
+ */
+@Composable
+fun verdictProvenanceText(prov: VerdictProvenance, pending: Boolean): String =
+    verdictProvenanceText(prov.atMs, prov.source, pending)
+
+@Composable
+fun verdictProvenanceText(atMs: Long, source: VerdictSource?, pending: Boolean): String {
+    val whenText = com.antiv.app.util.Formatters.dateTime(atMs)
+    return when {
+        pending -> "🕓 " + stringResource(R.string.prov_pending_fmt, whenText)
+        source == VerdictSource.CACHE -> "🗄️ " + stringResource(R.string.prov_cached_fmt, whenText)
+        else -> "🌐 " + stringResource(R.string.prov_fresh_fmt, whenText)
+    }
+}
 
 /** Texto (con un emoji) del resultado de un motor sobre un elemento. */
 @Composable

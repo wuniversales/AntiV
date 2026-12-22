@@ -87,6 +87,9 @@ object ServiceLocator {
             )
             // v1.2.3: aplica la retención del historial al arrancar la app
             appScope.launch { runCatching { historyRepository.applyRetention() } }
+            // Subidas en cola de sesiones anteriores: programa su
+            // re-consulta (vencidas = en cuanto haya red)
+            runCatching { com.antiv.app.work.PendingRecheckScheduler.schedule(app) }
             initialized = true
         }
     }

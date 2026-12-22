@@ -1,6 +1,7 @@
 package com.antiv.app.service
 
 import com.antiv.app.ServiceLocator
+import com.antiv.app.engine.DnsValidation
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,6 +36,11 @@ class DnsFilterEngine(
 
     /** Resuelve una consulta DNS y devuelve el payload de respuesta. */
     fun handle(dnsQuery: ByteArray): ByteArray {
+        // RONDA 3: consulta malformada no se reenvía
+        if (!DnsValidation.isWellFormedQuery(dnsQuery)) {
+            return if (dnsQuery.size >= 12) buildDnsError(dnsQuery, 1)
+            else ByteArray(0)
+        }
         val repository = ServiceLocator.urlFilterRepository
         val domain = parseDomain(dnsQuery)
         repository.recordQuery()
@@ -173,11 +179,13 @@ class DnsFilterEngine(
                 DatagramSocket().use { socket ->
                     protectSocket?.invoke(socket)
                     socket.soTimeout = UPSTREAM_TIMEOUT_MS
+                    socket.connect(server, DNS_PORT)
                     socket.send(DatagramPacket(dnsQuery, dnsQuery.size, server, DNS_PORT))
                     val buffer = ByteArray(8192)
                     val packet = DatagramPacket(buffer, buffer.size)
                     socket.receive(packet)
                     buffer.copyOf(packet.length)
+                        .takeIf { DnsValidation.isMatchingResponse(dnsQuery, it) }
                 }
             }.getOrNull()
             if (a != null) return a
@@ -215,7 +223,7 @@ class DnsFilterEngine(
             if (!response.isSuccessful) {
                 null
             } else {
-                response.body?.bytes()?.takeIf { it.isNotEmpty() }
+                response.body?.bytes()?.takeIf { DnsValidation.isMatchingResponse(dnsQuery, it) }
             }
         }
     } catch (_: Exception) {
@@ -273,6 +281,15 @@ class DnsFilterEngine(
             javax.net.ssl.SSLSocketFactory.getDefault().createSocket(host, port)
         }
         sock.use { socket ->
+            // RONDA 3: verificación de hostname (antes un certificado
+            // válido para otro nombre servía para MITM en DoT)
+            (socket as? javax.net.ssl.SSLSocket)?.let { ssl ->
+                val params = ssl.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                params.serverNames = listOf(javax.net.ssl.SNIHostName(host))
+                ssl.sslParameters = params
+                ssl.startHandshake()
+            }
             socket.soTimeout = UPSTREAM_TIMEOUT_MS
             val out = java.io.DataOutputStream(socket.getOutputStream())
             out.writeShort(dnsQuery.size)
@@ -284,6 +301,7 @@ class DnsFilterEngine(
                 null
             } else {
                 ByteArray(len).also { ins.readFully(it) }
+                    .takeIf { DnsValidation.isMatchingResponse(dnsQuery, it) }
             }
         }
     } catch (_: Exception) {
@@ -302,11 +320,13 @@ class DnsFilterEngine(
         DatagramSocket().use { socket ->
             protectSocket?.invoke(socket)
             socket.soTimeout = UPSTREAM_TIMEOUT_MS
+            socket.connect(UPSTREAM_DNS, DNS_PORT)
             socket.send(DatagramPacket(dnsQuery, dnsQuery.size, UPSTREAM_DNS, DNS_PORT))
             val buffer = ByteArray(8192)
             val packet = DatagramPacket(buffer, buffer.size)
             socket.receive(packet)
             buffer.copyOf(packet.length)
+                .takeIf { DnsValidation.isMatchingResponse(dnsQuery, it) }
         }
     } catch (_: Exception) {
         null

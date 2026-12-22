@@ -67,7 +67,9 @@ data class Detection(
     val sha256: String,
     val engine: String, // EngineIds.CLAMAV | KOODOUS | VIRUSTOTAL
     val signature: String,
-    val severity: Severity
+    val severity: Severity,
+    /** Procedencia si el veredicto es online (motor/fecha/caché o fresco). */
+    val provenance: VerdictProvenance? = null
 )
 
 /**
@@ -93,7 +95,13 @@ data class OnlineNote(val engine: String, val kind: String) {
 data class EngineOutcome(
     val engine: String,
     val kind: Kind,
-    val detail: String = ""
+    val detail: String = "",
+    /**
+     * Procedencia del veredicto online (motor, instante, caché o fresco);
+     * en PENDING/UPLOADED es el instante de la subida en cola. Null en
+     * resultados sin veredicto (error, cuota, tamaño) y en el motor local.
+     */
+    val provenance: VerdictProvenance? = null
 ) {
     enum class Kind {
         CLEAN, DETECTED, NOT_FOUND, RATE_LIMITED, FAILED,

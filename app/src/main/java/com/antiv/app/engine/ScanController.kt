@@ -217,7 +217,9 @@ class ScanController(
                                 sha256 = detection.sha256,
                                 engine = detection.engine,
                                 signature = detection.signature,
-                                severity = detection.severity.name
+                                severity = detection.severity.name,
+                                verdictAt = detection.provenance?.atMs ?: 0,
+                                verdictSource = detection.provenance?.source?.name ?: ""
                             )
                             detections++
                             // v1.2.5: cuenta de ARCHIVOS infectados (no de
@@ -272,7 +274,9 @@ class ScanController(
                         engine = d.engine,
                         signature = d.signature,
                         severity = d.severity.name,
-                        detectedAt = now
+                        detectedAt = now,
+                        verdictAt = d.provenance?.atMs ?: 0,
+                        verdictSource = d.provenance?.source?.name ?: ""
                     )
                 }
                 ScanSession.publishExternal(

@@ -36,6 +36,21 @@ object FirewallOrphanCleaner {
                 if (ServiceLocator.settingsRepository.settingsBlocking().firewallEnabled) return@Thread
                 if (ServiceLocator.firewallRepository.state.value.running) return@Thread
                 runner.runCommand(FirewallVpnService.orphanCleanupCommand())
+                // RONDA 3: políticas connmgr/npm huérfanas según registro
+                PolicyRegistry.load(app.filesDir)?.let { entry ->
+                    for (uid in entry.uids) {
+                        runner.runCommand(
+                            "cmd netpolicy remove restrict-background-blacklist $uid 2>/dev/null; echo NPM_DONE"
+                        )
+                    }
+                    for (pkg in entry.pkgs) {
+                        runner.runCommand(
+                            "cmd connectivity set-package-networking-enabled $pkg 1 2>/dev/null || " +
+                                "cmd connectivity set-package-networking-enabled $pkg true 2>/dev/null; echo CM_DONE"
+                        )
+                    }
+                    PolicyRegistry.clear(app.filesDir)
+                }
             } catch (_: Throwable) {
             } finally {
                 busy.set(false)

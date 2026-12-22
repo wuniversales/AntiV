@@ -8,6 +8,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.antiv.app.data.settings.AppSettings
+import com.antiv.app.data.extra.extraDb
 import java.util.concurrent.TimeUnit
 
 /**
@@ -24,6 +25,7 @@ object UpdateScheduler {
 
     fun apply(context: Context, settings: AppSettings) {
         val workManager = WorkManager.getInstance(context)
+        applyExtra(context, settings)
         if (!settings.clamavEnabled || settings.dbUpdateIntervalHours <= 0) {
             workManager.cancelUniqueWork(UNIQUE_NAME)
             return
@@ -48,5 +50,38 @@ object UpdateScheduler {
             .setInputData(workDataOf(DatabaseUpdateWorker.KEY_SOURCE to "periodic"))
             .build()
         workManager.enqueueUniquePeriodicWork(UNIQUE_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    /** Periódicas de bases extra, cada una con su frecuencia y restricciones. */
+    private fun applyExtra(context: Context, settings: AppSettings) {
+        val workManager = WorkManager.getInstance(context)
+        for (source in com.antiv.app.data.extra.ExtraSources.Source.entries) {
+            val config = settings.extraDb(source)
+            val name = ExtraDatabaseWorker.periodicName(source)
+            if (!config.enabled || config.intervalHours <= 0) {
+                workManager.cancelUniqueWork(name)
+                continue
+            }
+            val constraints = Constraints.Builder()
+                .setRequiresCharging(config.chargingOnly)
+                .setRequiredNetworkType(
+                    if (config.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+                )
+                .build()
+            val request = PeriodicWorkRequestBuilder<ExtraDatabaseWorker>(
+                config.intervalHours.toLong(), TimeUnit.HOURS
+            )
+                .setConstraints(constraints)
+                .setInputData(
+                    workDataOf(
+                        ExtraDatabaseWorker.KEY_SOURCE_ID to source.id,
+                        ExtraDatabaseWorker.KEY_ORIGIN to "periodic"
+                    )
+                )
+                .build()
+            workManager.enqueueUniquePeriodicWork(
+                name, ExistingPeriodicWorkPolicy.UPDATE, request
+            )
+        }
     }
 }
