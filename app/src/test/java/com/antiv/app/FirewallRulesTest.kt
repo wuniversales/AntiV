@@ -179,7 +179,7 @@ class FirewallRulesTest {
     }
 
     @Test
-    fun `codificacion v2 redonda con entrantes y salientes`() {
+    fun `codificacion v2 - entrantes y salientes se descartan al leer (v1.4.0)`() {
         val original = listOf(
             FirewallRepository.AppRule(
                 1001, "com.servidor", "Servidor FTP",
@@ -201,13 +201,16 @@ class FirewallRulesTest {
             FirewallRepository.encodeRules(original)
         )
         assertEquals(3, decoded.size)
+        // v1.4.0: los chips Entrantes/Salientes desaparecieron, así que al
+        // leer una regla antigua esos dos valores se descartan a propósito
+        // (no deben quedar reglas invisibles que el usuario no puede tocar).
         val servidor = decoded[1001]!!
-        assertTrue(servidor.inboundBlocked)
+        assertFalse(servidor.inboundBlocked)
         assertFalse(servidor.outboundBlocked)
         assertEquals("Servidor FTP", servidor.label)
         val p2p = decoded[2002]!!
         assertFalse(p2p.inboundBlocked)
-        assertTrue(p2p.outboundBlocked)
+        assertFalse(p2p.outboundBlocked)
         val normal = decoded[3003]!!
         assertFalse(normal.inboundBlocked)
         assertFalse(normal.outboundBlocked)
@@ -229,8 +232,9 @@ class FirewallRulesTest {
         val vacia = FirewallRepository.decodeRule("com.otro|2002|0|1|0|1|")
         assertEquals("com.otro", vacia!!.pkg)
         assertTrue(vacia.mobileBlocked)
+        // v1.4.0: in/out se descartan al leer; el resto se conserva
         assertFalse(vacia.inboundBlocked)
-        assertTrue(vacia.outboundBlocked)
+        assertFalse(vacia.outboundBlocked)
         assertEquals("", vacia.label)
     }
 
@@ -274,7 +278,7 @@ class FirewallRulesTest {
     }
 
     @Test
-    fun `codificacion v3 redonda con bypass y compatibilidad con formatos previos`() {
+    fun `codificacion v3 - bypass e in-out se descartan al leer, resto intacto`() {
         val original = listOf(
             FirewallRepository.AppRule(
                 1001, "com.ftp", "Servidor FTP",
@@ -293,20 +297,23 @@ class FirewallRulesTest {
             FirewallRepository.encodeRules(original)
         )
         assertEquals(2, decoded.size)
+        // v1.4.0: "Excluir" (bypass) y los chips Entrantes/Salientes ya no
+        // existen; al leer una regla antigua esos campos salen en false y el
+        // resto (wifi, datos, etiqueta) se conserva tal cual.
         val ftp = decoded[1001]!!
-        assertTrue(ftp.bypass)
+        assertFalse(ftp.bypass)
         assertFalse(ftp.wifiBlocked)
         assertEquals("Servidor FTP", ftp.label)
         val p2p = decoded[2002]!!
         assertFalse(p2p.bypass)
         assertTrue(p2p.wifiBlocked)
-        assertTrue(p2p.inboundBlocked)
-        assertTrue(p2p.outboundBlocked)
+        assertFalse(p2p.inboundBlocked)
+        assertFalse(p2p.outboundBlocked)
         // regla escrita por v1.3.9/1.3.10/1.3.11 (sin bypass) sigue valiendo
         val vieja = FirewallRepository.decodeRule("com.vieja|3003|0|1|0|1|App vieja")
         assertEquals("com.vieja", vieja!!.pkg)
         assertTrue(vieja.mobileBlocked)
-        assertTrue(vieja.outboundBlocked)
+        assertFalse(vieja.outboundBlocked)
         assertFalse(vieja.bypass)
         assertEquals("App vieja", vieja.label)
     }
