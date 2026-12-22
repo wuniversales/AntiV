@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Banner de Android TV (320x180): escudo de AntiV sobre fondo verde oscuro.
+     Vectorial para no depender de un PNG binario; el manifiesto lo referencia
+     como @drawable/tv_banner igual que antes. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Fondo -->
+    <path
+        android:fillColor="#0B3B2E"
+        android:pathData="M0,0 H320 V180 H0 Z" />
+
+    <!-- Círculos decorativos translúcidos -->
+    <path
+        android:fillColor="#7BE3AE"
+        android:fillAlpha="0.08"
+        android:pathData="M232,8 a72,72 0 1,0 144,0 a72,72 0 1,0 -144,0" />
+    <path
+        android:fillColor="#7BE3AE"
+        android:fillAlpha="0.06"
+        android:pathData="M214,186 a56,56 0 1,0 112,0 a56,56 0 1,0 -112,0" />
+
+    <!-- Escudo (mismo trazado que ic_launcher_foreground, escalado) -->
+    <path
+        android:fillColor="#7BE3AE"
+        android:pathData="M61.7,38 L25,53.3 L25,86.9 C25,114.5 40.3,132.9 61.7,142 C83.1,132.9 98.4,114.5 98.4,86.9 L98.4,53.3 Z" />
+    <path
+        android:strokeColor="#0B3B2E"
+        android:strokeWidth="7.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M46.4,90 L58.7,102.3 L80.1,74.7" />
+
+    <!-- «AntiV» trazado a mano: un vector no admite texto -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M132,102 L149,58 L166,102 M140,86 L158,86" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M178,102 L178,76 C178,66 196,66 196,78 L196,102" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M212,62 L212,94 C212,101 218,103 222,101 M204,75 L220,75" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M234,63 L234,63.1 M234,75 L234,102" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="9"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M246,58 L264,102 L282,58" />
+
+    <!-- Línea de acento bajo el nombre -->
+    <path
+        android:strokeColor="#7BE3AE"
+        android:strokeAlpha="0.85"
+        android:strokeWidth="4"
+        android:strokeLineCap="round"
+        android:pathData="M134,124 L252,124" />
+</vector>
