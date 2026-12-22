@@ -15,8 +15,8 @@ android {
         applicationId = "com.antiv.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 94
-        versionName = "1.4.3"
+        versionCode = 95
+        versionName = "1.4.4"
     }
 
     // Motor ClamAV nativo opcional (modo híbrido):
