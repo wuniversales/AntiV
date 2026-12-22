@@ -458,7 +458,9 @@
     <string name="fw_mode_desc_connmgr">Corta TODA la red (Wi-Fi y datos) de cada app bloqueada con ConnectivityManager (Android 13 o superior), vía Shizuku/Dhizuku/root. Sin túnel VPN: el bloqueo lo aplica el propio sistema.</string>
     <string name="fw_mode_desc_npm">Método con NetworkPolicyManager, vía Shizuku/Dhizuku/root: bloquea los datos MÓVILES en SEGUNDO PLANO de cada app marcada (no puede cortar el Wi-Fi ni el primer plano). Sin túnel VPN.</string>
     <string name="fw_screen_off">Cortar la red con la pantalla apagada</string>
-    <string name="fw_screen_off_desc">Mientras la pantalla esté apagada, TODAS las apps pierden la red (ahorro de batería y datos).</string>
+    <string name="fw_screen_off_desc">Mientras la pantalla esté apagada, TODAS las apps pierden la red (ahorro de batería y datos). Ojo: esto también corta las notificaciones push y la mensajería en segundo plano; los mensajes llegarán al encender la pantalla.</string>
+    <string name="fw_screen_off_warn_title">¿Cortar la red con la pantalla apagada?</string>
+    <string name="fw_screen_off_warn_text">Con esta opción, al apagarse la pantalla TODAS las apps pierden la red. Eso incluye las notificaciones push y la mensajería en segundo plano (WhatsApp, Telegram, correo…): no recibirás mensajes ni avisos hasta encender la pantalla. Úsala solo si ese silencio te compensa el ahorro de batería y datos.</string>
     <string name="fw_lan_card">Red local</string>
     <string name="fw_lan_pick">Permitir configurar apps con acceso a la red local</string>
     <string name="fw_lan_pick_desc">Apagado, la red local está bloqueada para TODAS las apps. Encendido, desbloquea el chip «Red local» por app en la lista del Cortafuegos para elegir qué apps SÍ pueden verla (10.x, 172.16-31.x, 192.168.x, 169.254.x). Solo eficaz al completo con iptables.</string>
@@ -562,7 +564,9 @@
     <string name="set_mode_offline">Offline (solo local)</string>
     <string name="set_mode_online">Online (solo nube)</string>
     <string name="set_upload_full">Subir archivo completo si no hay registro</string>
-    <string name="set_upload_privacy">Privacidad: si ningún servicio conoce el archivo, se envía a un servicio de análisis online (máx. 32 MB). Estos servicios pueden compartir los archivos subidos con la comunidad de seguridad y fabricantes de antivirus. Se aplica en modo Dual/Online, a cualquier app, sin preguntar.</string>
+    <string name="set_upload_privacy">Apagado por defecto. Si lo activas y ningún motor online conoce un archivo por su hash, AntiV enviará el archivo COMPLETO (el APK o archivo analizado, hasta el límite de cada servicio) a los motores online que tengas activados: Jotti, Dr.Web, ClamAV online o SecureZZ, y/o Koodous, VirusTotal, MetaDefender o Kaspersky. Esos servicios pueden conservarlo y compartirlo con la comunidad de seguridad y fabricantes de antivirus. Se aplica en modo Dual/Online sin preguntar cada vez.</string>
+    <string name="set_upload_confirm_title">¿Subir archivos completos a motores online?</string>
+    <string name="set_upload_confirm_text">Vas a permitir que AntiV envíe el archivo completo (no solo su hash) a los motores online que tengas activados —Jotti, Dr.Web, ClamAV online, SecureZZ, Koodous, VirusTotal, MetaDefender o Kaspersky— cuando ninguno lo reconozca por su hash. Esos servicios pueden conservar el archivo y compartirlo con la comunidad de seguridad y fabricantes de antivirus. No actives esto si analizas archivos privados o de trabajo. Puedes apagarlo cuando quieras.</string>
     <string name="set_sec_realtime">Protección en tiempo real</string>
     <string name="set_rt_online">Comprobación online al instalar/actualizar</string>
     <string name="set_rt_downloads">Vigilar todas las descargas</string>
@@ -856,4 +860,6 @@
     <string name="fw_tether_pick_desc">Los equipos conectados a tu punto de acceso Wi-Fi, USB o Bluetooth tienen internet con el cortafuegos encendido. El bloqueo por app y el de red local siguen igual para las apps del móvil.</string>
     <string name="fw_diag_copy">Copiar</string>
     <string name="fw_diag_clear">Limpiar</string>
+    <string name="home_databases_loaded_fmt">%1$s de %2$s firmas cargadas de %3$d archivos</string>
+    <string name="updates_file_loaded_fmt">%1$s: %2$s de %3$s cargadas</string>
 </resources>

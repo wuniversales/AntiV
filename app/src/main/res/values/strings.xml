@@ -458,7 +458,9 @@
     <string name="fw_mode_desc_connmgr">Cuts ALL network access (Wi-Fi and mobile data) of every blocked app using ConnectivityManager (Android 13+), via Shizuku/Dhizuku/root. No VPN tunnel: the system itself applies the block.</string>
     <string name="fw_mode_desc_npm">Uses NetworkPolicyManager via Shizuku/Dhizuku/root: blocks BACKGROUND mobile data of each marked app (it cannot cut Wi-Fi or foreground use). No VPN tunnel.</string>
     <string name="fw_screen_off">Cut network when screen is off</string>
-    <string name="fw_screen_off_desc">While the screen is off, ALL apps lose the network (battery and data saving).</string>
+    <string name="fw_screen_off_desc">While the screen is off, ALL apps lose the network (battery and data saving). Note: this also cuts push notifications and background messaging; messages will arrive when you turn the screen on.</string>
+    <string name="fw_screen_off_warn_title">Cut the network when the screen is off?</string>
+    <string name="fw_screen_off_warn_text">With this option, when the screen turns off ALL apps lose the network. That includes push notifications and background messaging (WhatsApp, Telegram, email…): you will not receive messages or alerts until you turn the screen on. Only use it if that silence is worth the battery and data saving.</string>
     <string name="fw_lan_card">Local network</string>
     <string name="fw_lan_pick">Allow configuring apps with local network access</string>
     <string name="fw_lan_pick_desc">Off, the local network is blocked for ALL apps. On, it unlocks the per-app “Local network” chip in the Firewall list so you can choose which apps CAN reach it (10.x, 172.16-31.x, 192.168.x, 169.254.x). Only fully effective with iptables.</string>
@@ -562,7 +564,9 @@
     <string name="set_mode_offline">Offline (local only)</string>
     <string name="set_mode_online">Online (cloud only)</string>
     <string name="set_upload_full">Upload the full file if there is no record</string>
-    <string name="set_upload_privacy">Privacy: when no service knows a file, it is sent to an online analysis service (max. 32 MB). Those services may share uploaded files with the security community and antivirus vendors. Applies in Dual/Online mode, to any app, without asking.</string>
+    <string name="set_upload_privacy">Off by default. If you turn it on and no online engine knows a file by its hash, AntiV will send the FULL file (the analysed APK or file, up to each service limit) to the online engines you have enabled: Jotti, Dr.Web, ClamAV online or SecureZZ, and/or Koodous, VirusTotal, MetaDefender or Kaspersky. Those services may keep it and share it with the security community and antivirus vendors. Applies in Dual/Online mode without asking each time.</string>
+    <string name="set_upload_confirm_title">Upload full files to online engines?</string>
+    <string name="set_upload_confirm_text">You are about to let AntiV send the full file (not just its hash) to the online engines you have enabled —Jotti, Dr.Web, ClamAV online, SecureZZ, Koodous, VirusTotal, MetaDefender or Kaspersky— when none of them recognises it by hash. Those services may keep the file and share it with the security community and antivirus vendors. Do not enable this if you scan private or work files. You can turn it off at any time.</string>
     <string name="set_sec_realtime">Real-time protection</string>
     <string name="set_rt_online">Online check on install/update</string>
     <string name="set_rt_downloads">Watch all downloads</string>
@@ -856,4 +860,6 @@
     <string name="fw_tether_pick_desc">Devices connected to your Wi-Fi hotspot, USB or Bluetooth tethering keep their internet with the firewall on. Per-app blocking and local network blocking stay the same for the phone apps.</string>
     <string name="fw_diag_copy">Copy</string>
     <string name="fw_diag_clear">Clear</string>
+    <string name="home_databases_loaded_fmt">%1$s of %2$s signatures loaded from %3$d files</string>
+    <string name="updates_file_loaded_fmt">%1$s: %2$s of %3$s loaded</string>
 </resources>

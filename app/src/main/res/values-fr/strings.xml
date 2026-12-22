@@ -349,7 +349,9 @@
     <string name="fw_mode_desc_connmgr">Coupe tout l’accès réseau (Wi-Fi et données mobiles) de chaque app bloquée via ConnectivityManager (Android 13+), avec Shizuku/Dhizuku/root. Sans tunnel VPN : le système applique lui-même le blocage.</string>
     <string name="fw_mode_desc_npm">Méthode NetworkPolicyManager via Shizuku/Dhizuku/root : bloque les données mobiles en ARRIÈRE-PLAN de chaque app marquée (ni le Wi-Fi ni le premier plan). Sans tunnel VPN.</string>
     <string name="fw_screen_off">Couper le réseau écran éteint</string>
-    <string name="fw_screen_off_desc">Écran éteint, TOUTES les apps perdent le réseau (économie de batterie et de données).</string>
+    <string name="fw_screen_off_desc">Écran éteint, TOUTES les apps perdent le réseau (économie de batterie et de données). Attention : cela coupe aussi les notifications push et la messagerie en arrière-plan ; les messages arriveront au rallumage de l’écran.</string>
+    <string name="fw_screen_off_warn_title">Couper le réseau écran éteint ?</string>
+    <string name="fw_screen_off_warn_text">Avec cette option, dès que l’écran s’éteint, TOUTES les apps perdent le réseau. Cela inclut les notifications push et la messagerie en arrière-plan (WhatsApp, Telegram, e-mail…) : tu ne recevras ni messages ni alertes avant de rallumer l’écran. Ne l’utilise que si ce silence vaut l’économie de batterie et de données.</string>
     <string name="fw_lan_card">Réseau local</string>
     <string name="fw_lan_pick">Permettre de configurer les apps ayant accès au réseau local</string>
     <string name="fw_lan_pick_desc">Désactivé, le réseau local est bloqué pour TOUTES les apps. Activé, il débloque le chip « Réseau local » par app dans la liste du Pare-feu pour choisir quelles apps PEUVENT l\'atteindre (10.x, 172.16-31.x, 192.168.x, 169.254.x). Pleinement efficace uniquement avec iptables.</string>
@@ -464,7 +466,9 @@
     <string name="set_mode_offline">Hors ligne (local seulement)</string>
     <string name="set_mode_online">En ligne (cloud seulement)</string>
     <string name="set_upload_full">Envoyer le fichier complet s\'il n\'y a aucun enregistrement</string>
-    <string name="set_upload_privacy">Confidentialité : si aucun service ne connaît le fichier, il est envoyé à un service d\'analyse en ligne (32 Mo max). Ces services peuvent partager les fichiers avec la communauté de sécurité et les éditeurs d\'antivirus. S\'applique en mode Double/En ligne, à toute app, sans demander.</string>
+    <string name="set_upload_privacy">Désactivé par défaut. Si tu l’actives et qu’aucun moteur en ligne ne connaît un fichier par son hash, AntiV enverra le fichier COMPLET (l’APK ou le fichier analysé, jusqu’à la limite de chaque service) aux moteurs en ligne activés : Jotti, Dr.Web, ClamAV online ou SecureZZ, et/ou Koodous, VirusTotal, MetaDefender ou Kaspersky. Ces services peuvent le conserver et le partager avec la communauté de sécurité et les éditeurs d’antivirus. S’applique en mode Double/En ligne, sans demander à chaque fois.</string>
+    <string name="set_upload_confirm_title">Envoyer les fichiers complets aux moteurs en ligne ?</string>
+    <string name="set_upload_confirm_text">Tu vas autoriser AntiV à envoyer le fichier complet (pas seulement son hash) aux moteurs en ligne activés —Jotti, Dr.Web, ClamAV online, SecureZZ, Koodous, VirusTotal, MetaDefender ou Kaspersky— quand aucun ne le reconnaît par son hash. Ces services peuvent conserver le fichier et le partager avec la communauté de sécurité et les éditeurs d’antivirus. N’active pas ceci si tu analyses des fichiers privés ou professionnels. Tu peux le désactiver à tout moment.</string>
     <string name="set_sec_realtime">Protection en temps réel</string>
     <string name="set_rt_online">Vérification en ligne à l\'installation/mise à jour</string>
     <string name="set_rt_downloads">Surveiller tous les téléchargements</string>
@@ -759,4 +763,6 @@
     <string name="fw_diag_clear">Effacer</string>
     <string name="url_filter_err_dns_listener">Le résolveur local du filtre n’a pas pu démarrer (port 5354) : la règle DNS a été retirée et le filtre arrêté.</string>
     <string name="url_filter_err_rules_left">La règle DNS du filtre n’a pas pu être retirée. Une nouvelle tentative aura lieu à l’ouverture de l’app ; si le réseau manque toujours, redémarrer.</string>
+    <string name="home_databases_loaded_fmt">%1$s signatures chargées sur %2$s, depuis %3$d fichiers</string>
+    <string name="updates_file_loaded_fmt">%1$s : %2$s sur %3$s chargées</string>
 </resources>

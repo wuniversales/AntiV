@@ -80,8 +80,9 @@ fun UpdatesScreen() {
             Text(
                 if (meta.signatures > 0) {
                     stringResource(
-                        R.string.home_databases_info_fmt,
+                        R.string.home_databases_loaded_fmt,
                         Formatters.compactCount(meta.signatures.toLong()),
+                        Formatters.compactCount(maxOf(meta.signaturesSeen, meta.signatures).toLong()),
                         listOf(meta.mainSigs, meta.dailySigs, meta.customSigs).count { it > 0 }
                     )
                 } else {
@@ -91,11 +92,11 @@ fun UpdatesScreen() {
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    stringResource(R.string.updates_file_signatures_fmt, "main.cvd", Formatters.compactCount(meta.mainSigs.toLong())),
+                    stringResource(R.string.updates_file_loaded_fmt, "main.cvd", Formatters.compactCount(meta.mainSigs.toLong()), Formatters.compactCount(maxOf(meta.mainSeen, meta.mainSigs).toLong())),
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    stringResource(R.string.updates_file_signatures_fmt, "daily.cvd", Formatters.compactCount(meta.dailySigs.toLong())),
+                    stringResource(R.string.updates_file_loaded_fmt, "daily.cvd", Formatters.compactCount(meta.dailySigs.toLong()), Formatters.compactCount(maxOf(meta.dailySeen, meta.dailySigs).toLong())),
                     style = MaterialTheme.typography.bodySmall
                 )
             }

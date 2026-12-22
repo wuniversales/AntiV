@@ -90,5 +90,44 @@ class UrlFilterParserTest {
             com.antiv.app.data.urlfilter.UrlFilterParser.parsePlainDomains(cacheFile)
         )
     }
-}
 
+    @Test
+    fun `parse acepta hosts con comentario y alias y listas planas`() {
+        val text = """
+            0.0.0.0 con-comentario.example.com # rastreador
+            127.0.0.1 con-alias.example.net alias.example.net
+            plano.example.org
+            palabra-suelta
+        """.trimIndent()
+        val result = com.antiv.app.data.urlfilter.UrlFilterParser.parse(text)
+        assertEquals(
+            setOf("con-comentario.example.com", "con-alias.example.net", "plano.example.org"),
+            result.blocked
+        )
+    }
+
+    @Test
+    fun `extractDomain resuelve userinfo y rechaza etiquetas invalidas`() {
+        val parser = com.antiv.app.data.urlfilter.UrlFilterParser
+        // El host real va tras la '@': no debe blanquearse el dominio señuelo
+        assertEquals("malo.example.com", parser.extractDomain("https://ejemplo.com@malo.example.com/x"))
+        assertEquals("ejemplo.com", parser.extractDomain("ejemplo.com?pagina=1"))
+        assertEquals(null, parser.extractDomain("a..b.com"))
+        assertEquals(null, parser.extractDomain("-malo.com"))
+        assertEquals(null, parser.extractDomain("malo-.com"))
+    }
+
+    @Test
+    fun `las excepciones tienen su propio archivo de cache`() {
+        val parser = com.antiv.app.data.urlfilter.UrlFilterParser
+        val url = "https://small.oisd.nl"
+        assertTrue(parser.allowFileNameFor(url).startsWith("allow_"))
+        assertTrue(parser.allowFileNameFor(url) != parser.fileNameFor(url))
+        // Ida y vuelta: las excepciones parseadas sobreviven al formato plano
+        val result = parser.parse("@@||seguro.example.com^\n||malo.example.com^")
+        assertEquals(
+            result.allowed,
+            parser.parsePlainDomains(result.allowed.sorted().joinToString("\n"))
+        )
+    }
+}

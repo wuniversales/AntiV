@@ -1059,8 +1059,9 @@ private fun DatabasesSection(
         if (meta.signatures > 0) {
             Text(
                 stringResource(
-                    R.string.home_databases_info_fmt,
+                    R.string.home_databases_loaded_fmt,
                     Formatters.compactCount(meta.signatures.toLong()),
+                    Formatters.compactCount(maxOf(meta.signaturesSeen, meta.signatures).toLong()),
                     listOf(meta.mainSigs, meta.dailySigs, meta.customSigs).count { it > 0 }
                 ),
                 style = MaterialTheme.typography.bodySmall
@@ -1449,12 +1450,39 @@ private fun ScanModeSection(
                 }
             }
         }
+        // Opt-in con confirmación: activar la subida del archivo completo
+        // exige aceptar el aviso de privacidad (qué se envía y a qué
+        // motores). Apagarla es inmediato, sin diálogo.
+        var showUploadConfirm by remember { mutableStateOf(false) }
         SwitchRow(
             title = stringResource(R.string.set_upload_full),
             description = stringResource(R.string.set_upload_privacy),
             checked = settings.uploadFullFile,
-            onChange = { on -> scope.launch { repo.setUploadFullFile(on) } }
+            onChange = { on ->
+                if (on) showUploadConfirm = true
+                else scope.launch { repo.setUploadFullFile(false) }
+            }
         )
+        if (showUploadConfirm) {
+            AlertDialog(
+                onDismissRequest = { showUploadConfirm = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showUploadConfirm = false
+                        scope.launch { repo.setUploadFullFile(true) }
+                    }) {
+                        Text(stringResource(R.string.common_ok))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showUploadConfirm = false }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+                title = { Text(stringResource(R.string.set_upload_confirm_title)) },
+                text = { Text(stringResource(R.string.set_upload_confirm_text)) }
+            )
+        }
     }
 }
 
@@ -1712,23 +1740,50 @@ fun SettingsFirewallScreen(onBack: () -> Unit) {
                 )
             }
             // v1.4.1: pantalla apagada y LAN solo existen con iptables/VPN; los
-            // métodos por políticas (connmgr/npm) no los aplican
+            // métodos por políticas (connmgr/npm) no los aplican.
+            // Activar el corte con pantalla apagada exige confirmar el aviso:
+            // también rompe notificaciones push y mensajería en segundo plano.
+            // Apagarlo es inmediato, sin diálogo.
+            var showScreenOffWarn by remember { mutableStateOf(false) }
+            val applyScreenOff: (Boolean) -> Unit = { enabled ->
+                scope.launch {
+                    ServiceLocator.settingsRepository.setFirewallScreenOff(enabled)
+                    if (ServiceLocator.firewallRepository.state.value.running) {
+                        context.startForegroundService(
+                            Intent(context, FirewallVpnService::class.java)
+                                .setAction(FirewallVpnService.ACTION_REAPPLY)
+                        )
+                    }
+                }
+            }
             if (policyTechS == null) SwitchRow(
                 title = stringResource(R.string.fw_screen_off),
                 description = stringResource(R.string.fw_screen_off_desc),
                 checked = settings.firewallScreenOff,
                 onChange = { enabled ->
-                    scope.launch {
-                        ServiceLocator.settingsRepository.setFirewallScreenOff(enabled)
-                        if (ServiceLocator.firewallRepository.state.value.running) {
-                            context.startForegroundService(
-                                Intent(context, FirewallVpnService::class.java)
-                                    .setAction(FirewallVpnService.ACTION_REAPPLY)
-                            )
-                        }
-                    }
+                    if (enabled) showScreenOffWarn = true else applyScreenOff(false)
                 }
             )
+            if (showScreenOffWarn) {
+                AlertDialog(
+                    onDismissRequest = { showScreenOffWarn = false },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showScreenOffWarn = false
+                            applyScreenOff(true)
+                        }) {
+                            Text(stringResource(R.string.common_ok))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showScreenOffWarn = false }) {
+                            Text(stringResource(R.string.common_cancel))
+                        }
+                    },
+                    title = { Text(stringResource(R.string.fw_screen_off_warn_title)) },
+                    text = { Text(stringResource(R.string.fw_screen_off_warn_text)) }
+                )
+            }
             // v1.3.10: la opción global "Permitir conexiones entrantes" se
             // elimina — las respuestas a conexiones iniciadas desde fuera
             // pasan siempre y el control fino por app vive en los chips
