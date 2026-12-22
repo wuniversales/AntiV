@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -104,6 +105,94 @@ fun DatabaseInfoLines(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+    val daily = infos.firstOrNull { it.name == "daily.cvd" }
+    if (daily != null && DatabaseStaleness.isDailyStale(daily, updateIntervalHours, nowMs)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Filled.Warning,
+                contentDescription = null,
+                tint = Color(0xFFFFB300),
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                stringResource(
+                    R.string.health_daily_stale_fmt,
+                    DatabaseStaleness.ageDays(daily.effectiveTimeMs, nowMs)
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFFFB300)
+            )
+        }
+    }
+}
+
+/**
+ * v1.4.4: filas de bases para Actualizaciones. Una base por bloque, de arriba
+ * abajo (nombre, firmas cargadas y version/fecha/firmas de la base), con una
+ * linea fina entre ellas. En Inicio se sigue usando [DatabaseInfoLines].
+ * [loaded] lleva el texto "X de Y cargadas" ya formateado de cada archivo.
+ */
+@Composable
+fun DatabaseRows(
+    infos: List<DatabaseFileInfo>,
+    loaded: Map<String, String>,
+    updateIntervalHours: Int,
+    nowMs: Long
+) {
+    infos.forEachIndexed { index, info ->
+        if (index > 0) {
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 8.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+        }
+        val header = info.header
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(info.name, style = MaterialTheme.typography.bodyMedium)
+            when {
+                !info.present -> Text(
+                    stringResource(R.string.health_db_missing_nofile_fmt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                else -> {
+                    loaded[info.name]?.let { text ->
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (header != null) {
+                        Text(
+                            stringResource(
+                                R.string.db_info_nofile_fmt,
+                                header.version?.toString() ?: "?",
+                                header.buildTimeMs?.let { Formatters.dateTime(it) }
+                                    ?: stringResource(R.string.db_info_date_unknown),
+                                header.signatures?.let { Formatters.compactCount(it) } ?: "?"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            stringResource(
+                                R.string.db_info_nofile_no_header_fmt,
+                                if (info.fileTimeMs > 0) Formatters.dateTime(info.fileTimeMs)
+                                else stringResource(R.string.db_info_date_unknown)
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
     }
     val daily = infos.firstOrNull { it.name == "daily.cvd" }
