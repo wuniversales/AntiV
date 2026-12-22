@@ -785,6 +785,10 @@
     <string name="db_info_fmt">%1$s · Version %2$s · erstellt am %3$s · %4$s Signaturen in der Datenbank</string>
     <string name="db_info_no_header_fmt">%1$s · kein Versionskopf · Dateidatum %2$s</string>
     <string name="db_info_date_unknown">unbekanntes Datum</string>
+    <string name="updates_file_loaded_nofile_fmt">%1$s von %2$s geladen</string>
+    <string name="db_info_nofile_fmt">Version %1$s · erstellt am %2$s · %3$s Signaturen in der Datenbank</string>
+    <string name="db_info_nofile_no_header_fmt">kein Versionskopf · Dateidatum %1$s</string>
+    <string name="health_db_missing_nofile_fmt">Nicht heruntergeladen</string>
     <string name="lan_title">Datenbanken im lokalen Netzwerk teilen</string>
     <string name="lan_desc">Teilen Sie die original signierten ClamAV-Dateien mit Ihren anderen AntiV-Geräten im selben WLAN. Der Empfänger prüft die ClamAV-Signatur, akzeptiert nie eine ältere Version und vertraut dem Sender nie. custom.cvd und per cdiff neu gepackte Datenbanken werden nicht geteilt.</string>
     <string name="lan_enable">Lokales Teilen aktivieren</string>
