@@ -26,6 +26,7 @@ import java.nio.channels.DatagramChannel
 import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.SocketChannel
+import java.net.StandardProtocolFamily
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
@@ -35,15 +36,21 @@ import java.util.concurrent.Executors
  * Cortafuegos (política por app). Solo se usa cuando AMBAS funciones necesitan la VPN
  * a la vez; cada una por separado sigue con su túnel sencillo de siempre.
  *
- * El túnel captura TODO el IPv4 (ruta 0.0.0.0/0) y este servicio actúa de pasarela en
- * espacio de usuario:
- *  - DNS (UDP 53 hacia 10.111.222.1) -> DnsFilterEngine (bloqueo de dominios).
+ * El túnel captura TODO el IPv4 (ruta 0.0.0.0/0) y el IPv6 global (ruta
+ * 2000::/3, como el túnel del cortafuegos en solitario) y este servicio actúa
+ * de pasarela en espacio de usuario para ambas familias:
+ *  - DNS (UDP 53 hacia 10.111.222.1 o fd75:616e:7469:76::1) -> DnsFilterEngine
+ *    (bloqueo de dominios). Ambos se anuncian como servidores DNS del túnel.
  *  - Resto de UDP -> un DatagramChannel protegido (fuera del túnel) por flujo.
  *  - TCP -> el túnel termina la conexión de la app y abre otra protegida hacia el
  *    destino real, copiando los bytes (mini pila TCP; sin ventana escalada ni SACK).
  *  - El cortafuegos decide por flujo (UID del dueño con getConnectionOwnerUid): las apps
- *    bloqueadas reciben RST (TCP) o se descarta (UDP).
- *  - ICMP, IPv6 y fragmentos IP NO se reenvían (IPv6 no tiene ruta: las apps caen a IPv4).
+ *    bloqueadas reciben RST (TCP) o se descarta (UDP), también en IPv6.
+ *  - ICMP/ICMPv6 y fragmentos IP NO se reenvían. Sin IPv6 en la red real, la
+ *    conexión protegida IPv6 falla y la app recibe RST (TCP) para caer a IPv4.
+ *
+ * Antes el túnel era solo IPv4 y el tráfico/DNS IPv6 se saltaba a la vez el
+ * cortafuegos y el filtro de dominios cuando ambas funciones estaban activas.
  *
  * Todo el estado de flujos se maneja en UN hilo (selector); el lector del túnel solo
  * encola paquetes.
@@ -56,7 +63,14 @@ class SharedVpnService : VpnService() {
         private const val CHANNEL_ID = "shared_vpn"
         private const val NOTIFICATION_ID = 41003
         private const val VPN_ADDRESS = "10.111.222.3"
+        private const val VPN_ADDRESS_V6 = "fd75:616e:7469:76::3"
+        private const val DNS_V6 = "fd75:616e:7469:76::1"
         private val DNS_IP = byteArrayOf(10, 111, 222.toByte(), 1)
+        // fd75:616e:7469:76::1 en bytes (ojo: el grupo "76" es 0x0076)
+        private val DNS_IP_V6 = byteArrayOf(
+            0xFD.toByte(), 0x75, 0x61, 0x6E, 0x74, 0x69, 0, 0x76,
+            0, 0, 0, 0, 0, 0, 0, 1
+        )
         private const val MSS = 1400
         private const val BUF_CAP = 262144
         private const val MAX_UDP_FLOWS = 600
@@ -104,8 +118,8 @@ class SharedVpnService : VpnService() {
     @Volatile private var running = false
     private var selector: Selector? = null
     private val queue = ConcurrentLinkedQueue<ByteArray>()
-    private val tcp = HashMap<Long, TcpConn>()
-    private val udp = HashMap<Long, UdpFlow>()
+    private val tcp = HashMap<String, TcpConn>()
+    private val udp = HashMap<String, UdpFlow>()
     private val writeLock = Any()
     private var out: FileOutputStream? = null
     private var engine: DnsFilterEngine? = null
@@ -127,7 +141,7 @@ class SharedVpnService : VpnService() {
     private val readBuf = ByteBuffer.allocate(65535)
 
     private class TcpConn(
-        val key: Long, val cIp: ByteArray, val cPort: Int, val sIp: ByteArray, val sPort: Int,
+        val key: String, val cIp: ByteArray, val cPort: Int, val sIp: ByteArray, val sPort: Int,
         val uid: Int
     ) {
         lateinit var ch: SocketChannel
@@ -157,7 +171,7 @@ class SharedVpnService : VpnService() {
     }
 
     private class UdpFlow(
-        val key: Long, val cIp: ByteArray, val cPort: Int, val sIp: ByteArray, val sPort: Int,
+        val key: String, val cIp: ByteArray, val cPort: Int, val sIp: ByteArray, val sPort: Int,
         val uid: Int, val ch: DatagramChannel
     ) {
         lateinit var skey: SelectionKey
@@ -190,8 +204,12 @@ class SharedVpnService : VpnService() {
             .setSession(getString(R.string.shared_vpn_notif_title))
             .setMtu(1500)
             .addAddress(VPN_ADDRESS, 32)
+            .addAddress(VPN_ADDRESS_V6, 128)
             .addDnsServer("10.111.222.1")
+            .addDnsServer(DNS_V6)
             .addRoute("0.0.0.0", 0)
+            .addRoute("2000::", 3)
+            .addRoute(DNS_V6, 128)
         runCatching { builder.addDisallowedApplication(packageName) }
         val vpn = try { builder.establish() } catch (_: Throwable) { null }
         if (vpn == null) {
@@ -407,46 +425,68 @@ class SharedVpnService : VpnService() {
         ((b[i].toInt() and 0xFF) shl 24) or ((b[i + 1].toInt() and 0xFF) shl 16) or
             ((b[i + 2].toInt() and 0xFF) shl 8) or (b[i + 3].toInt() and 0xFF)
 
-    private fun ipKey(b: ByteArray, i: Int): Long = u32(b, i).toLong() and 0xFFFFFFFFL
-
     private fun handlePacket(p: ByteArray) {
-        if (p.size < 20 || (p[0].toInt() shr 4) != 4) return
-        val ihl = (p[0].toInt() and 0x0F) * 4
-        if (ihl < 20 || p.size < ihl) return
-        val total = minOf(u16(p, 2), p.size)
-        if ((u16(p, 6) and 0x3FFF) != 0) return // fragmento
-        val proto = p[9].toInt() and 0xFF
-        when (proto) {
-            17 -> handleUdp(p, ihl, total)
-            6 -> handleTcp(p, ihl, total)
-            else -> countDrop(total) // ICMP y otros: no se reenvían
+        if (p.isEmpty()) return
+        when (p[0].toInt() shr 4) {
+            4 -> {
+                if (p.size < 20) return
+                val ihl = (p[0].toInt() and 0x0F) * 4
+                if (ihl < 20 || p.size < ihl) return
+                val total = minOf(u16(p, 2), p.size)
+                if ((u16(p, 6) and 0x3FFF) != 0) return // fragmento
+                val cIp = p.copyOfRange(12, 16)
+                val sIp = p.copyOfRange(16, 20)
+                when (p[9].toInt() and 0xFF) {
+                    17 -> handleUdp(p, ihl, total, cIp, sIp)
+                    6 -> handleTcp(p, ihl, total, cIp, sIp)
+                    else -> countDrop(total) // ICMP y otros: no se reenvían
+                }
+            }
+            6 -> {
+                val h = VpnPackets.parseIpv6(p) ?: return
+                if (h.fragmented) return // fragmento: no se reenvía
+                when (h.nextHeader) {
+                    17 -> handleUdp(p, h.headerLen, h.totalLen, h.src, h.dst)
+                    6 -> handleTcp(p, h.headerLen, h.totalLen, h.src, h.dst)
+                    else -> countDrop(h.totalLen) // ICMPv6 y otros: no se reenvían
+                }
+            }
         }
     }
 
+    /** Destino reenviable: en IPv4 no multicast/loopback; en IPv6 solo unicast global. */
+    private fun isForwardable(sIp: ByteArray): Boolean =
+        if (sIp.size == 16) VpnPackets.isGlobalUnicastV6(sIp)
+        else {
+            val first = sIp[0].toInt() and 0xFF
+            first < 224 && first != 127
+        }
+
+    private fun isDnsIp(sIp: ByteArray): Boolean =
+        sIp.contentEquals(DNS_IP) || sIp.contentEquals(DNS_IP_V6)
+
     // ---------------------------------------------------------------------- UDP
-    private fun handleUdp(p: ByteArray, ihl: Int, total: Int) {
+    private fun handleUdp(p: ByteArray, ihl: Int, total: Int, cIp: ByteArray, sIp: ByteArray) {
         if (total < ihl + 8) return
         val sport = u16(p, ihl)
         val dport = u16(p, ihl + 2)
         val len = minOf(u16(p, ihl + 4), total - ihl)
         if (len < 8) return
         val payloadLen = len - 8
-        val cIp = p.copyOfRange(12, 16)
-        val sIp = p.copyOfRange(16, 20)
-        if (sIp.contentEquals(DNS_IP) && dport == 53) {
+        if (isDnsIp(sIp) && dport == 53) {
             val q = p.copyOfRange(ihl + 8, ihl + 8 + payloadLen)
             val eng = engine ?: return
+            val dnsIp = sIp
             runCatching {
                 dnsPool.execute {
                     val resp = runCatching { eng.handle(q) }.getOrNull() ?: return@execute
-                    writeUdp(DNS_IP, 53, cIp, sport, resp)
+                    writeUdp(dnsIp, 53, cIp, sport, resp)
                 }
             }
             return
         }
-        val first = sIp[0].toInt() and 0xFF
-        if (first >= 224 || (first == 127)) return // multicast / broadcast / loopback
-        val key = (sport.toLong() shl 48) xor (ipKey(p, 16) shl 16) xor dport.toLong()
+        if (!isForwardable(sIp)) return // multicast / broadcast / loopback / no global
+        val key = VpnPackets.flowKey(sport, sIp, dport)
         var f = udp[key]
         if (f == null) {
             val uid = ownerUid(17, cIp, sport, sIp, dport)
@@ -455,7 +495,7 @@ class SharedVpnService : VpnService() {
                 udp.values.minByOrNull { it.lastUse }?.let { closeUdp(it) }
             }
             val ch = try {
-                DatagramChannel.open().also { c ->
+                DatagramChannel.open(familyOf(sIp)).also { c ->
                     protect(c.socket())
                     c.configureBlocking(false)
                     c.connect(InetSocketAddress(InetAddress.getByAddress(sIp), dport))
@@ -490,21 +530,17 @@ class SharedVpnService : VpnService() {
 
     private fun writeUdp(srcIp: ByteArray, srcPort: Int, dstIp: ByteArray, dstPort: Int, data: ByteArray) {
         if (data.size > 65000) return
-        val pk = ByteArray(28 + data.size)
-        ipHeader(pk, 17, srcIp, dstIp, pk.size)
-        pk[20] = (srcPort shr 8).toByte(); pk[21] = srcPort.toByte()
-        pk[22] = (dstPort shr 8).toByte(); pk[23] = dstPort.toByte()
-        val ul = 8 + data.size
-        pk[24] = (ul shr 8).toByte(); pk[25] = ul.toByte()
-        System.arraycopy(data, 0, pk, 28, data.size)
-        // checksum UDP opcional en IPv4: 0
-        writeTun(pk)
+        writeTun(VpnPackets.buildUdp(srcIp, dstIp, srcPort, dstPort, data))
     }
+
+    /** Familia NIO para UDP según la dirección (DatagramChannel sí la admite, API 24+). */
+    private fun familyOf(ip: ByteArray): StandardProtocolFamily =
+        if (ip.size == 16) StandardProtocolFamily.INET6 else StandardProtocolFamily.INET
 
     // ---------------------------------------------------------------------- TCP
     private fun seqGt(a: Int, b: Int) = (a - b) > 0
 
-    private fun handleTcp(p: ByteArray, ihl: Int, total: Int) {
+    private fun handleTcp(p: ByteArray, ihl: Int, total: Int, cIp: ByteArray, sIp: ByteArray) {
         if (total < ihl + 20) return
         val sport = u16(p, ihl)
         val dport = u16(p, ihl + 2)
@@ -515,9 +551,7 @@ class SharedVpnService : VpnService() {
         val win = u16(p, ihl + 14)
         if (dataOff < 20 || total < ihl + dataOff) return
         val payloadLen = total - ihl - dataOff
-        val cIp = p.copyOfRange(12, 16)
-        val sIp = p.copyOfRange(16, 20)
-        val key = (sport.toLong() shl 48) xor (ipKey(p, 16) shl 16) xor dport.toLong()
+        val key = VpnPackets.flowKey(sport, sIp, dport)
         val syn = flags and 0x02 != 0
         val ackF = flags and 0x10 != 0
         val rst = flags and 0x04 != 0
@@ -529,8 +563,12 @@ class SharedVpnService : VpnService() {
                 sendRaw(sIp, dport, cIp, sport, if (ackF) ack else 0, seq + payloadLen, if (ackF) 0x04 else 0x14, 0)
                 return
             }
-            val first = sIp[0].toInt() and 0xFF
-            if (first >= 224 || first == 127) return
+            if (!isForwardable(sIp)) {
+                // p. ej. TCP contra el DNS interno o destino no global: RST
+                // para que la app caiga rápido a otra vía en vez de esperar
+                sendRaw(sIp, dport, cIp, sport, 0, seq + 1, 0x14, 0)
+                return
+            }
             val uid = ownerUid(6, cIp, sport, sIp, dport)
             if (isBlocked(uid)) {
                 countDrop(total)
@@ -544,6 +582,9 @@ class SharedVpnService : VpnService() {
             c.createdAt = System.currentTimeMillis()
             c.lastActive = c.createdAt
             try {
+                // SocketChannel.open(ProtocolFamily) no es API pública en
+                // Android; open() ya crea un socket AF_INET6 dual-stack si
+                // hay IPv6 (libcore), válido para destinos IPv4 e IPv6.
                 val ch = SocketChannel.open()
                 protect(ch.socket())
                 ch.configureBlocking(false)
@@ -624,12 +665,9 @@ class SharedVpnService : VpnService() {
         c.state = 1
         c.lastAckAt = System.currentTimeMillis()
         // SYN-ACK con MSS
-        val pk = ByteArray(44)
-        ipHeader(pk, 6, c.sIp, c.cIp, 44)
-        fillTcp(pk, c.sPort, c.cPort, c.sNext, c.cNext, 0x12, 65535, 24)
-        pk[40] = 2; pk[41] = 4; pk[42] = (MSS shr 8).toByte(); pk[43] = MSS.toByte()
-        tcpChecksum(pk, c.sIp, c.cIp, 24)
-        writeTun(pk)
+        writeTun(
+            VpnPackets.buildTcp(c.sIp, c.cIp, c.sPort, c.cPort, c.sNext, c.cNext, 0x12, 65535, mss = MSS)
+        )
         c.sNext += 1
         c.sUna = c.sNext
         c.sMax = c.sNext
@@ -707,22 +745,20 @@ class SharedVpnService : VpnService() {
         while (sent < c.obLen && sent < wnd) {
             val seg = minOf(MSS, c.obLen - sent, wnd - sent)
             if (seg <= 0) break
-            val pk = ByteArray(40 + seg)
-            ipHeader(pk, 6, c.sIp, c.cIp, pk.size)
-            fillTcp(pk, c.sPort, c.cPort, c.sNext, c.cNext, 0x18, ourWindow(c), 20)
-            System.arraycopy(c.ob, sent, pk, 40, seg)
-            tcpChecksum(pk, c.sIp, c.cIp, 20 + seg)
-            writeTun(pk)
+            writeTun(
+                VpnPackets.buildTcp(
+                    c.sIp, c.cIp, c.sPort, c.cPort, c.sNext, c.cNext, 0x18, ourWindow(c),
+                    payload = c.ob, payloadOff = sent, payloadLen = seg
+                )
+            )
             c.sNext += seg
             if (seqGt(c.sNext, c.sMax)) c.sMax = c.sNext
             sent += seg
         }
         if (c.finQueued && !c.finSent && sent >= c.obLen) {
-            val pk = ByteArray(40)
-            ipHeader(pk, 6, c.sIp, c.cIp, 40)
-            fillTcp(pk, c.sPort, c.cPort, c.sNext, c.cNext, 0x11, ourWindow(c), 20)
-            tcpChecksum(pk, c.sIp, c.cIp, 20)
-            writeTun(pk)
+            writeTun(
+                VpnPackets.buildTcp(c.sIp, c.cIp, c.sPort, c.cPort, c.sNext, c.cNext, 0x11, ourWindow(c))
+            )
             c.finSeq = c.sNext
             c.finSeqSet = true
             c.sNext += 1
@@ -734,20 +770,14 @@ class SharedVpnService : VpnService() {
     private fun ourWindow(c: TcpConn) = maxOf(0, 65535 - c.pending)
 
     private fun sendAck(c: TcpConn) {
-        val pk = ByteArray(40)
-        ipHeader(pk, 6, c.sIp, c.cIp, 40)
-        fillTcp(pk, c.sPort, c.cPort, c.sNext, c.cNext, 0x10, ourWindow(c), 20)
-        tcpChecksum(pk, c.sIp, c.cIp, 20)
-        writeTun(pk)
+        writeTun(
+            VpnPackets.buildTcp(c.sIp, c.cIp, c.sPort, c.cPort, c.sNext, c.cNext, 0x10, ourWindow(c))
+        )
     }
 
     /** Segmento suelto sin estado (RST de rechazo). */
     private fun sendRaw(srcIp: ByteArray, srcPort: Int, dstIp: ByteArray, dstPort: Int, seq: Int, ack: Int, flags: Int, win: Int) {
-        val pk = ByteArray(40)
-        ipHeader(pk, 6, srcIp, dstIp, 40)
-        fillTcp(pk, srcPort, dstPort, seq, ack, flags, win, 20)
-        tcpChecksum(pk, srcIp, dstIp, 20)
-        writeTun(pk)
+        writeTun(VpnPackets.buildTcp(srcIp, dstIp, srcPort, dstPort, seq, ack, flags, win))
     }
 
     private fun resetConn(c: TcpConn) {
@@ -764,57 +794,6 @@ class SharedVpnService : VpnService() {
         tcp.remove(c.key)
         runCatching { c.skey.cancel() }
         runCatching { c.ch.close() }
-    }
-
-    // ------------------------------------------------------- construcción de paquetes
-    private fun ipHeader(pk: ByteArray, proto: Int, src: ByteArray, dst: ByteArray, totalLen: Int) {
-        pk[0] = 0x45
-        pk[2] = (totalLen shr 8).toByte(); pk[3] = totalLen.toByte()
-        pk[6] = 0x40 // DF
-        pk[8] = 64
-        pk[9] = proto.toByte()
-        System.arraycopy(src, 0, pk, 12, 4)
-        System.arraycopy(dst, 0, pk, 16, 4)
-        val cs = checksum(pk, 0, 20, 0)
-        pk[10] = (cs shr 8).toByte(); pk[11] = cs.toByte()
-    }
-
-    private fun fillTcp(pk: ByteArray, sport: Int, dport: Int, seq: Int, ack: Int, flags: Int, win: Int, hdrLen: Int) {
-        pk[20] = (sport shr 8).toByte(); pk[21] = sport.toByte()
-        pk[22] = (dport shr 8).toByte(); pk[23] = dport.toByte()
-        pk[24] = (seq ushr 24).toByte(); pk[25] = (seq ushr 16).toByte()
-        pk[26] = (seq ushr 8).toByte(); pk[27] = seq.toByte()
-        pk[28] = (ack ushr 24).toByte(); pk[29] = (ack ushr 16).toByte()
-        pk[30] = (ack ushr 8).toByte(); pk[31] = ack.toByte()
-        pk[32] = ((hdrLen / 4) shl 4).toByte()
-        pk[33] = flags.toByte()
-        pk[34] = (win shr 8).toByte(); pk[35] = win.toByte()
-    }
-
-    /** [tcpLen] = cabecera TCP + datos. */
-    private fun tcpChecksum(pk: ByteArray, src: ByteArray, dst: ByteArray, tcpLen: Int) {
-        var pseudo = 0
-        pseudo += ((src[0].toInt() and 0xFF) shl 8) or (src[1].toInt() and 0xFF)
-        pseudo += ((src[2].toInt() and 0xFF) shl 8) or (src[3].toInt() and 0xFF)
-        pseudo += ((dst[0].toInt() and 0xFF) shl 8) or (dst[1].toInt() and 0xFF)
-        pseudo += ((dst[2].toInt() and 0xFF) shl 8) or (dst[3].toInt() and 0xFF)
-        pseudo += 6 + tcpLen
-        pk[36] = 0; pk[37] = 0
-        val cs = checksum(pk, 20, tcpLen, pseudo)
-        pk[36] = (cs shr 8).toByte(); pk[37] = cs.toByte()
-    }
-
-    private fun checksum(b: ByteArray, off: Int, len: Int, initial: Int): Int {
-        var sum = initial.toLong() and 0xFFFFFFFFL
-        var i = off
-        val end = off + len
-        while (i + 1 < end) {
-            sum += ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
-            i += 2
-        }
-        if (i < end) sum += (b[i].toInt() and 0xFF) shl 8
-        while (sum shr 16 != 0L) sum = (sum and 0xFFFF) + (sum shr 16)
-        return (sum.inv() and 0xFFFF).toInt()
     }
 
     private fun writeTun(pk: ByteArray) {
