@@ -105,6 +105,11 @@ jobs:
         run: |
           rm -f antiv-release.jks release-signing.properties
 
+      - name: Crear el ZIP del codigo fuente
+        run: |
+          git archive --format=zip --prefix=AntiV-1.4.5/ -o /tmp/AntiV-1.4.5-codigo.zip HEAD
+          sha256sum /tmp/AntiV-1.4.5-codigo.zip
+
       - name: Publicar release latest
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true }}
         env:
@@ -113,6 +118,6 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "Publicando $APK"
           cat > /tmp/antiv-notas.md <<'NOTAS'
-          AntiV 1.4.4 (versionCode 95). En Actualizaciones, la tarjeta de estado de las bases ClamAV muestra cada base en su propia fila: main.cvd arriba y daily.cvd debajo, cada una con su nombre, las firmas cargadas y la version, fecha de creacion y firmas de la base, separadas por una linea fina. Antes iban las dos en la misma linea, una a cada lado. Sin cambios en el resto de la pantalla. Compilacion firmada desde main.
+          AntiV 1.4.5 (versionCode 96). Notificación fija de estado: al actualizar las bases de ClamAV sin un escaneo en marcha, la tarjeta muestra solo la fila inferior de progreso («Actualizando bases de datos… N %» con su barra). Antes ese mismo texto salía como título, como subtítulo y otra vez en esa fila, con la lista de protecciones en medio. Si hay un escaneo a la vez, la notificación sigue como antes. Sin más cambios en la app. Compilación firmada desde main. En esta release va también el ZIP del código fuente (sin la clave de firma).
           NOTAS
-          gh release create v1.4.4 "$APK" --title "AntiV 1.4.4 (versionCode 95)" --latest --notes-file /tmp/antiv-notas.md
+          gh release create v1.4.5 "$APK" /tmp/AntiV-1.4.5-codigo.zip --title "AntiV 1.4.5 (versionCode 96)" --latest --notes-file /tmp/antiv-notas.md
