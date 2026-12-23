@@ -656,6 +656,15 @@ class Notifier(private val context: Context) {
         // cada tarea va en su linea (antes el titulo saltaba a "Actualizando"
         // y escondia el escaneo).
         val bothTasks = scan.running && upd.running
+        // Solo actualizando (sin escaneo a la vez): la notificación muestra
+        // únicamente la fila inferior de progreso. Antes el mismo texto salía
+        // como título, como subtítulo con el % y otra vez en esa fila, con la
+        // lista de protecciones en medio.
+        val updateOnly = StatusNotificationLayout.showOnlyUpdateLine(
+            scanRunning = scan.running,
+            updateRunning = upd.running,
+            updatePaused = upd.paused
+        )
         val shownTitle: String
         val shownSubtitle: String
         if (bothTasks) {
@@ -732,6 +741,10 @@ class Notifier(private val context: Context) {
             lines += updLine
         }
         lines += flagsLines
+        if (updateOnly) {
+            lines.clear()
+            updLine?.let { lines += it }
+        }
 
         // v1.4.2: el icono es SIEMPRE visible (la opción de ocultarlo se
         // eliminó: Android no permite quitar el icono de un FGS y el
@@ -748,8 +761,10 @@ class Notifier(private val context: Context) {
             // desplegable. La fila sigue tenida con el color del estado.
             .setColor(stateColor)
             .setColorized(true)
-            .setContentTitle(shownTitle)
-            .setContentText(scanLine ?: updLine ?: flags)
+            // Sin diseño propio (o si falla), tampoco se triplica: sin título
+            // y solo la línea de actualización como texto.
+            .setContentTitle(if (updateOnly) "" else shownTitle)
+            .setContentText(if (updateOnly) updLine else scanLine ?: updLine ?: flags)
             .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -786,6 +801,11 @@ class Notifier(private val context: Context) {
                 big.setTextViewText(R.id.st_title, shownTitle)
                 big.setTextViewText(R.id.st_subtitle, shownSubtitle)
                 big.setTextViewText(R.id.st_flags, flagsLines)
+                val headerVisibility =
+                    if (updateOnly) android.view.View.GONE else android.view.View.VISIBLE
+                big.setViewVisibility(R.id.st_title, headerVisibility)
+                big.setViewVisibility(R.id.st_subtitle, headerVisibility)
+                big.setViewVisibility(R.id.st_flags, headerVisibility)
                 if (scan.running) {
                     big.setViewVisibility(R.id.st_scan_row, android.view.View.VISIBLE)
                     big.setTextViewText(R.id.st_scan_text, scanLine ?: "")
@@ -793,11 +813,11 @@ class Notifier(private val context: Context) {
                         big.setProgressBar(R.id.st_scan_bar, 100, ((scan.done.coerceIn(0, scan.total) * 100L) / scan.total).toInt(), false)
                     } else big.setProgressBar(R.id.st_scan_bar, 100, 0, true)
                 } else big.setViewVisibility(R.id.st_scan_row, android.view.View.GONE)
-                if (upd.running) {
+                if (upd.running || updateOnly) {
                     big.setViewVisibility(R.id.st_upd_row, android.view.View.VISIBLE)
                     big.setTextViewText(R.id.st_upd_text, updLine ?: "")
                     if (upd.overallPercent >= 0) big.setProgressBar(R.id.st_upd_bar, 100, upd.overallPercent, false)
-                    else big.setProgressBar(R.id.st_upd_bar, 100, 0, true)
+                    else big.setProgressBar(R.id.st_upd_bar, 100, 0, upd.running)
                 } else big.setViewVisibility(R.id.st_upd_row, android.view.View.GONE)
                 // v1.4.2: la barra TOTAL solo tiene sentido con DOS tareas a la vez
                 big.setViewVisibility(
@@ -816,16 +836,25 @@ class Notifier(private val context: Context) {
                 // salía duplicada.
                 val small = android.widget.RemoteViews(context.packageName, R.layout.notif_status_small)
                 small.setTextViewText(R.id.ss_title, shownTitle)
-                small.setTextViewText(R.id.ss_text, scanLine ?: updLine ?: flags)
+                small.setViewVisibility(
+                    R.id.ss_title,
+                    if (updateOnly) android.view.View.GONE else android.view.View.VISIBLE
+                )
+                small.setTextViewText(
+                    R.id.ss_text,
+                    if (updateOnly) updLine ?: "" else scanLine ?: updLine ?: flags
+                )
                 // v1.4.6: la barra solo si hay una tarea en marcha. Antes se
                 // ponia en modo indeterminado cuando no habia nada, y quedaba
                 // una barra de "cargando" que no terminaba nunca.
-                if (!scan.running && !upd.running) {
+                if (!scan.running && !upd.running && !updateOnly) {
                     small.setViewVisibility(R.id.ss_bar, android.view.View.GONE)
                 } else {
                     small.setViewVisibility(R.id.ss_bar, android.view.View.VISIBLE)
                     if (total >= 0) small.setProgressBar(R.id.ss_bar, 100, total, false)
-                    else small.setProgressBar(R.id.ss_bar, 100, 0, true)
+                    else if (updateOnly && upd.overallPercent >= 0) {
+                        small.setProgressBar(R.id.ss_bar, 100, upd.overallPercent, false)
+                    } else small.setProgressBar(R.id.ss_bar, 100, 0, !updateOnly || upd.running)
                 }
                 builder.setCustomContentView(small)
                 builder.setCustomBigContentView(big)
@@ -887,6 +916,7 @@ class Notifier(private val context: Context) {
             append(shownTitle).append('|').append(scanLine ?: updLine ?: flags)
             append('|').append(total).append('|').append(stateColor)
             append('|').append(scan.running).append('|').append(upd.running)
+            append('|').append(updateOnly).append('|').append(updLine)
             // v1.4.8: fuera el fotograma. Republicar cada segundo para animar el
             // icono desplegaba la tarjeta sola mientras habia un escaneo o una
             // descarga; el usuario prefiere el icono quieto.
